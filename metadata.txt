@@ -3,14 +3,14 @@ name=QGIS-LISFLOOD-FP
 qgisMinimumVersion=3.28
 qgisMaximumVersion=4.99
 description=Build, run and map LISFLOOD-FP hydraulic flood inundation models
-version=0.1.4
+version=0.1.5
 author=Sim Reaney
 email=sim.reaney@durham.ac.uk
 
 about=Drives the LISFLOOD-FP 2D hydraulic flood model from QGIS. Builds the model deck
-    from your layers (DEM, Manning's n, boundary points, rainfall, time series), runs
-    the model with live progress and cancellation, and loads the results as styled,
-    georeferenced layers wired to the temporal controller.
+    from your layers (DEM, Manning's n, boundary points, rainfall, infiltration, time
+    series), runs the model with live progress and cancellation, and loads the results
+    as styled, georeferenced layers wired to the temporal controller.
     The plugin does not distribute LISFLOOD-FP itself; it compiles or locates a copy
     from your own source checkout.
 
@@ -19,6 +19,17 @@ repository=https://github.com/simreaney/QGIS-LISFLOOD-FP
 homepage=https://github.com/simreaney/QGIS-LISFLOOD-FP
 
 changelog=
+    0.1.5
+    - Infiltration: a uniform rate in mm/hr in the panel and the Processing
+      algorithms, plus an infiltration grid for the sub-grid model. The rate is
+      converted to the m/s the model expects
+    - Decks where the model would silently drop infiltration (an infiltration grid
+      without the sub-grid model, a uniform rate with the sub-grid model, or the FV1
+      and DG2 solvers) are refused with the reason, rather than run without it
+    - Deck problems found when building from the panel are now listed in the panel
+      instead of only in the Processing log
+    - Sub-grid decks are recognised by the four keywords that actually switch the
+      sub-grid model on, including when typed into the additional keywords field
     0.1.4
     - bug fix
     0.1.3

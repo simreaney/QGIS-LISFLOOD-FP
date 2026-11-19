@@ -203,6 +203,59 @@ def test_par_blocks_gpu_keywords_without_cuda():
     check(any("CUDA" in m for m in msgs))
 
 
+# --- infiltration -----------------------------------------------------------
+
+def _infil_issues(entries, extra=""):
+    p = ParFile().set("DEMfile", "dem.asc").set("sim_time", 3600)
+    for key, value in entries:
+        p.set(key, value)
+    p.merge_text(extra)
+    return [i for i in p.validate() if i.key in ("infiltration", "infilfile")]
+
+
+def test_infiltration_converts_mm_per_hour_to_m_per_s():
+    check(abs(bc.infiltration_to_model(3.6) - 1e-6) < 1e-18)
+    check(bc.infiltration_to_model(0.0) == 0.0)
+
+
+def test_uniform_infiltration_on_the_standard_solver_is_clean():
+    check(_infil_issues([("acceleration", None), ("infiltration", "1e-06")]) == [])
+
+
+def test_infiltration_grid_without_subgrid_is_rejected():
+    issues = _infil_issues([("acceleration", None), ("infilfile", "infil.asc")])
+    check(any(i.blocking and "sub-grid" in i.message for i in issues),
+          "the standard solvers ignore an infilfile grid")
+
+
+def test_infiltration_grid_with_subgrid_in_extra_lines_is_accepted():
+    # SGC set up through the free-form keyword field must still count
+    issues = _infil_issues([("infilfile", "infil.asc")], extra="SGCwidth width.asc\n")
+    check(not any(i.blocking for i in issues), [str(i) for i in issues])
+
+
+def test_uniform_infiltration_on_subgrid_is_rejected():
+    issues = _infil_issues([("infiltration", "1e-06")], extra="SGCr 0.1\nSGCp 0.7\n")
+    check(any(i.blocking for i in issues), "the sub-grid model ignores the uniform rate")
+
+
+def test_subgrid_needs_a_switch_not_just_a_subgrid_keyword():
+    # SGCn sets a parameter but does not put the model on the sub-grid path
+    issues = _infil_issues([("infilfile", "infil.asc"), ("SGCn", "0.035")])
+    check(any(i.blocking for i in issues))
+
+
+def test_infiltration_with_fv1_is_rejected():
+    issues = _infil_issues([("fv1", None), ("infiltration", "1e-06")])
+    check(any(i.blocking and "FV1" in i.message for i in issues))
+
+
+def test_infiltration_in_mm_per_hour_by_mistake_warns():
+    issues = _infil_issues([("acceleration", None)], extra="infiltration 10\n")
+    check(any(not i.blocking and "mm/hr" in i.message for i in issues),
+          "10 m/s is almost certainly 10 mm/hr")
+
+
 # --- 1D channel network -----------------------------------------------------
 
 def test_river_reproduces_reference_structure():

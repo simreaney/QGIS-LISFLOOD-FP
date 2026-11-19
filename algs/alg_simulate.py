@@ -21,8 +21,9 @@ class SimulateAlgorithm(BuildModelAlgorithm):
         return self.tr(
             "Builds a LISFLOOD-FP deck from QGIS layers, runs it, and loads the "
             "results -- the whole workflow in one step.\n\n"
-            "Inflows are given in m3/s and converted to the model's per-metre "
-            "convention automatically. Requires a configured executable; use "
+            "Inflows are given in m3/s and infiltration in mm/hr, and both are "
+            "converted to the model's own units automatically. Requires a configured "
+            "executable; use "
             "'Build or locate LISFLOOD-FP executable' first if you have none.")
 
     def processAlgorithm(self, parameters, context, feedback):

@@ -89,6 +89,27 @@ is snapped to that segment's nearest vertex and both halves are written together
 conversion applies only to `.bci` boundaries. A time series used by both a channel and a
 `.bci` boundary is rejected rather than silently given the wrong units for one of them.
 
+## Infiltration
+
+**Infiltration is entered in mm/hr**, like rainfall. The model's `infiltration` keyword
+takes m/s (its `infilfile` grid, confusingly, takes mm/hr), and the plugin converts. It
+is a constant loss from standing water on wet floodplain cells, not 1D channel cells,
+with no limit on how much the ground can absorb.
+
+**Which solver you use decides which form is honoured:**
+
+| Solver | Uniform rate | Grid (`infilfile`) |
+|---|---|---|
+| Acceleration, storage cell, diffusive, Roe | applied | ignored |
+| Sub-grid model | ignored | applied |
+| FV1, DG2 | ignored | ignored |
+
+In each "ignored" case the model runs to completion with no infiltration and no
+warning, so the plugin refuses the deck instead. The panel offers the uniform rate. The
+grid is an advanced parameter of `lisfloodfp:buildmodel`, because it needs the sub-grid
+model, which is set up through the additional keywords; its nodata cells take the
+uniform rate.
+
 ## Not supported
 
 **GPU solvers.** `cuda`, `fv2`, `acc_nugrid`, `mwdg2` and `hwfv1` need a CUDA build.
@@ -101,7 +122,8 @@ builder does not generate; run those from a hand-written deck.
 `generateDG2start`) that is not yet wired up.
 
 **Sub-grid channels** (`SGCwidth` and friends) and **weirs** can be supplied through the
-advanced keyword field, but have no dedicated UI.
+advanced keyword field, but have no dedicated UI. The one sub-grid input that does is
+the infiltration grid; see [Infiltration](#infiltration).
 
 
 ## Licensing and References

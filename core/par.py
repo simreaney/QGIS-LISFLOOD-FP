@@ -72,22 +72,43 @@ class ParFile(object):
         return list(self._entries.items())
 
     # -- parsing ---------------------------------------------------------
+    @staticmethod
+    def _split_line(line):
+        """`(name, value)` for one .par line, or None for a blank or comment line."""
+        raw = line.rstrip("\n").rstrip("\r")
+        if not raw.strip() or raw[0] == "#":
+            return None
+        parts = raw.split(None, 1)
+        value = parts[1].split()[0] if len(parts) > 1 and parts[1].split() else None
+        return parts[0], value
+
     @classmethod
     def parse(cls, path):
         par = cls()
         par._raw = []
         with open(path, "r") as fh:
             for line in fh:
-                raw = line.rstrip("\n").rstrip("\r")
-                if not raw.strip() or raw[0] == "#":
+                pair = cls._split_line(line)
+                if pair is None:
                     continue
-                parts = raw.split(None, 1)
-                name = parts[0]
-                value = parts[1].split()[0] if len(parts) > 1 and parts[1].split() else None
+                name, value = pair
                 par._raw.append((name, value))
                 canon = kw.canonical(name)
                 par._entries[canon or name] = value
         return par
+
+    def _effective(self):
+        """The entries as the model will see them, extra lines included.
+
+        The free-form extra lines are written last and the model lets the final
+        occurrence win, so they override anything set before them.
+        """
+        merged = OrderedDict(self._entries)
+        for line in self.extra_text.splitlines():
+            pair = self._split_line(line)
+            if pair is not None:
+                merged[kw.canonical(pair[0]) or pair[0]] = pair[1]
+        return merged
 
     # -- validation ------------------------------------------------------
     def validate(self, deck_dir=None, caps=None):
@@ -191,11 +212,62 @@ class ParFile(object):
             if self.has(varying) and not self.has(needs):
                 out.append(Issue(LEVEL_INFO, needs,
                                  "No %s: any QVAR/HVAR boundary would be disabled." % needs))
+        out.extend(self._check_infiltration())
         return out
 
+    def _check_infiltration(self):
+        """Infiltration is applied on some solver paths and silently dropped on others.
+
+        The uniform `infiltration` rate (m/s) is applied only on the standard floodplain
+        path (iterateq.cpp:153). An `infilfile` grid is read only by the sub-grid model
+        (sgm_fast.cpp:3093); anywhere else it just switches infiltration on at the
+        uniform rate, which is zero unless `infiltration` is also set. The FV1 and DG2
+        solvers apply neither.
+        """
+        effective = self._effective()
+        rate, grid = "infiltration" in effective, "infilfile" in effective
+        if not (rate or grid):
+            return []
+        if self._sgc_on():
+            if not grid:
+                return [Issue(LEVEL_ERROR, "infiltration",
+                              "The sub-grid model ignores the uniform `infiltration` rate "
+                              "and reads only an infiltration grid (`infilfile`), so this "
+                              "run would have no infiltration. Supply the rate as a grid.")]
+            if rate:
+                return [Issue(LEVEL_WARN, "infiltration",
+                              "The sub-grid model uses only the infiltration grid "
+                              "(`infilfile`); the uniform `infiltration` rate is ignored.")]
+            return []
+        for solver in ("fv1", "dg2"):
+            if solver in effective:
+                return [Issue(LEVEL_ERROR, "infiltration" if rate else "infilfile",
+                              "The %s solver does not apply infiltration, so this run "
+                              "would have none." % solver.upper())]
+        if grid:
+            return [Issue(LEVEL_ERROR, "infilfile",
+                          "An infiltration grid (`infilfile`) is read only by the sub-grid "
+                          "model. Other solvers ignore the grid and apply only the uniform "
+                          "`infiltration` rate, which is zero unless set. Use a uniform "
+                          "rate, or set up the sub-grid model (SGCwidth, SGCp, SGCr or "
+                          "SGC_enable).")]
+        try:
+            value = float(effective["infiltration"])
+        except (TypeError, ValueError):
+            return []                   # the per-keyword type check reports this
+        if value > 1e-3:
+            return [Issue(LEVEL_WARN, "infiltration",
+                          "`infiltration` is in m/s, so %g means %g mm/hr. If you meant "
+                          "%g mm/hr, write %g." % (value, value * 3.6e6, value,
+                                                   value / 3.6e6))]
+        return []
+
+    #: The keywords that put the model on the sub-grid path (pars.cpp:747-816).
+    SGC_SWITCHES = ("SGCwidth", "SGC_enable", "SGCp", "SGCr")
+
     def _sgc_on(self):
-        return any(self.has(k) for k in
-                   ("SGCwidth", "SGC_enable", "SGCp", "SGCr", "SGCn", "SGCbed", "SGCbank"))
+        effective = self._effective()
+        return any(k in effective for k in self.SGC_SWITCHES)
 
     # -- writing ---------------------------------------------------------
     def merge_text(self, text):

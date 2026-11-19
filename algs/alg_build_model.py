@@ -53,6 +53,7 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
     TIMESERIES = "TIMESERIES"; TS_NAME_FIELD = "TS_NAME_FIELD"
     TS_TIME_FIELD = "TS_TIME_FIELD"; TS_VALUE_FIELD = "TS_VALUE_FIELD"; TS_UNITS = "TS_UNITS"
     RAIN = "RAIN"; RAIN_UNITS = "RAIN_UNITS"
+    INFILTRATION = "INFILTRATION"; INFILTRATION_GRID = "INFILTRATION_GRID"
     RIVER = "RIVER"
     RIVER_WIDTH = "RIVER_WIDTH"; RIVER_MANNING = "RIVER_MANNING"
     RIVER_BED_UP = "RIVER_BED_UP"; RIVER_BED_DN = "RIVER_BED_DN"
@@ -86,6 +87,13 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             "*edge* -- not the lowest cell in the whole DEM, since LISFLOOD-FP only "
             "applies boundary conditions along the domain perimeter. Use it alongside, "
             "not instead of, any inflow boundaries you define yourself.\n\n"
+            "Infiltration is a constant loss rate in mm/hr, taken from standing water on "
+            "wet floodplain cells (not 1D channel cells), with no limit on how much the "
+            "ground can absorb. It is written in the m/s the model expects. The FV1 "
+            "solver does not apply infiltration, so the deck is rejected rather than "
+            "run without it. An infiltration grid is read only by the sub-grid model "
+            "(set up through the additional keywords); its nodata cells take the "
+            "uniform rate.\n\n"
             "No executable is needed to build a deck.")
 
     # -- parameters ------------------------------------------------------
@@ -151,6 +159,9 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             headers=["Time", "Rain (mm/hr)"], defaultValue=[], optional=True))
         add(QgsProcessingParameterEnum(
             self.RAIN_UNITS, self.tr("Rainfall time units"), options=UNITS, defaultValue=0))
+        add(QgsProcessingParameterNumber(
+            self.INFILTRATION, self.tr("Infiltration rate (mm/hr, 0 = none)"),
+            type=QgsProcessingParameterNumber.Double, defaultValue=0.0, minValue=0.0))
 
         add(QgsProcessingParameterFeatureSource(
             self.RIVER, self.tr("Channel network (lines)"),
@@ -225,6 +236,10 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             QgsProcessingParameterNumber(
                 self.AUTO_OUTFLOW_WIDTH, self.tr("Auto outflow width (cells)"),
                 type=QgsProcessingParameterNumber.Integer, defaultValue=1, minValue=1),
+            QgsProcessingParameterRasterLayer(
+                self.INFILTRATION_GRID,
+                self.tr("Infiltration rate grid, mm/hr (sub-grid model only)"),
+                optional=True),
             QgsProcessingParameterString(
                 self.EXTRA_PAR, self.tr("Additional .par keywords, one per line"),
                 defaultValue="", optional=True, multiLine=True),
@@ -290,6 +305,9 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             written.append(path)
             par.set("startfile", "start.asc")
 
+        self._infiltration(par, parameters, context, deck, spec, crs, resample,
+                           written, feedback)
+
         problems = rasterprep.check_alignment(written, spec)
         for problem in problems:
             feedback.reportError(problem)
@@ -348,8 +366,10 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             text = "%s: %s" % (issue.key, issue.message)
             feedback.reportError(text) if issue.blocking else feedback.pushInfo(text)
         if blocking:
-            raise QgsProcessingException(self.tr(
-                "The generated deck has %d problem(s); see the log." % len(blocking)))
+            # spelled out in the exception too: the panel shows only the exception
+            raise QgsProcessingException(
+                self.tr("The generated deck has %d problem(s):") % len(blocking) + "\n" +
+                "\n".join("%s: %s" % (i.key, i.message) for i in blocking))
 
         par_path = par.write(os.path.join(deck, "model.par"))
         feedback.pushInfo("Deck written to %s" % deck)
@@ -611,6 +631,30 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
                 "NODATA (which LISFLOOD-FP treats as a wall); the opening was narrowed "
                 "to fit." % (width, actual))
         return outflow
+
+    def _infiltration(self, par, parameters, context, deck, spec, crs, resample,
+                      written, feedback):
+        """Write the infiltration grid or the uniform rate, whichever applies.
+
+        The two are not alternatives the model weighs up: the sub-grid model reads only
+        the grid and the other solvers apply only the uniform rate. So a grid is written
+        on its own, with the uniform rate filling its nodata cells, and the deck
+        validator rejects it if the deck is not a sub-grid one.
+        """
+        rate = self.parameterAsDouble(parameters, self.INFILTRATION, context)
+        grid = self.parameterAsRasterLayer(parameters, self.INFILTRATION_GRID, context)
+        if grid is not None:
+            path = os.path.join(deck, "infil.asc")
+            rasterprep.write_grid(grid, spec, crs, path, resample=resample,
+                                  fill_nodata=rate)
+            written.append(path)
+            par.set("infilfile", "infil.asc")
+            feedback.pushInfo("Infiltration grid written in mm/hr; nodata cells take "
+                              "the uniform rate of %g mm/hr." % rate)
+        elif rate > 0:
+            par.set("infiltration", "%g" % BC.infiltration_to_model(rate))
+            feedback.pushInfo("Infiltration of %g mm/hr written as %g m/s."
+                              % (rate, BC.infiltration_to_model(rate)))
 
     def _read_rain(self, parameters, context):
         rows = self.parameterAsMatrix(parameters, self.RAIN, context) or []

@@ -193,6 +193,19 @@ class LisfloodDock(QDockWidget):
         vbox.addLayout(row)
         outer.addWidget(box)
 
+        # infiltration -- uniform only: a grid needs the sub-grid model, which the
+        # panel does not set up (the Processing algorithm offers both)
+        box = QGroupBox(self.tr("Infiltration"))
+        form = QFormLayout(box)
+        self.infiltration = self._spin(0.0, 0.0, 1000.0, 2, self.tr("0 = none"))
+        form.addRow(self.tr("Rate (mm/hr)"), self.infiltration)
+        note = QLabel(self.tr(
+            "A constant loss from wet floodplain cells, with no limit on how much the "
+            "ground can absorb. Not applied in channel cells or by the FV1 solver."))
+        note.setWordWrap(True)
+        form.addRow(note)
+        outer.addWidget(box)
+
         # run control
         box = QGroupBox(self.tr("Run control"))
         form = QFormLayout(box)
@@ -351,6 +364,7 @@ class LisfloodDock(QDockWidget):
             "AUTO_OUTFLOW": self.auto_outflow.isChecked(),
             "AUTO_OUTFLOW_WIDTH": self.auto_outflow_width.value(),
             "RAIN": rain,
+            "INFILTRATION": self.infiltration.value(),
             "OUTPUT": deck,
         }
         params.update(river_params)

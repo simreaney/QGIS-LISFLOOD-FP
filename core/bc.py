@@ -56,6 +56,17 @@ def from_model_discharge(q_model, cellsize, n_cells=1):
     return q_model * cellsize * n_cells
 
 
+def infiltration_to_model(mm_per_hr):
+    """Convert an infiltration rate in mm/hr to the m/s the `infiltration` keyword takes.
+
+    The two infiltration keywords disagree on units. `infiltration` is read straight
+    into InfilRate and applied as metres per second (infevap.cpp:28), while an
+    `infilfile` grid is read in mm/hr and divided by 3.6e6 on load (input.cpp:904).
+    Working in mm/hr throughout, as rainfall does, keeps the plugin's inputs consistent.
+    """
+    return mm_per_hr / 3.6e6
+
+
 def lowest_edge_cell(spec, elev, nodata):
     """The perimeter cell with the lowest elevation, as (edge, row, col).
 

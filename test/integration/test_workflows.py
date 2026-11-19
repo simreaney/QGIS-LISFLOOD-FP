@@ -43,10 +43,10 @@ def _start():
     return app, provider
 
 
-def _dem(work, nx, ny, cs, x0, y0, builder, epsg=27700):
+def _dem(work, nx, ny, cs, x0, y0, builder, epsg=27700, name="dem"):
     from osgeo import gdal, osr
     import numpy as np
-    path = os.path.join(work, "dem.tif")
+    path = os.path.join(work, name + ".tif")
     ds = gdal.GetDriverByName("GTiff").Create(path, nx, ny, 1, gdal.GDT_Float32)
     ds.SetGeoTransform((x0, cs, 0, y0 + ny * cs, 0, -cs))
     srs = osr.SpatialReference(); srs.ImportFromEPSG(epsg)
@@ -55,8 +55,8 @@ def _dem(work, nx, ny, cs, x0, y0, builder, epsg=27700):
     ds.GetRasterBand(1).WriteArray(builder(xx, yy).astype("float32"))
     ds.GetRasterBand(1).SetNoDataValue(-9999)
     ds = None
-    layer = QgsRasterLayer(path, "dem")
-    check(layer.isValid(), "test DEM failed to load")
+    layer = QgsRasterLayer(path, name)
+    check(layer.isValid(), "test raster %s failed to load" % name)
     return layer
 
 
@@ -175,10 +175,75 @@ def test_channel_network_with_tributary():
     print("  channel network: Qin = %.3f m3/s (30 + 10), junction snapped OK" % qin)
 
 
+def _ponded_basin(work, cs, n, x0, y0, depth):
+    """A flat, closed basin holding `depth` m of standing water, so nothing flows."""
+    dem = _dem(work, n, n, cs, x0, y0, lambda xx, yy: 10.0 + 0.0 * xx)
+    start = _dem(work, n, n, cs, x0, y0, lambda xx, yy: depth + 0.0 * xx, name="start")
+    for layer in (dem, start):
+        QgsProject.instance().addMapLayer(layer, False)
+    return dem, start
+
+
+def test_infiltration_removes_the_requested_depth():
+    """36 mm/hr must take 36 mm an hour off ponded water.
+
+    The rate is entered in mm/hr but the `infiltration` keyword takes m/s, so a missed
+    conversion is out by a factor of 3.6 million -- either draining the domain in the
+    first timestep or doing nothing measurable.
+    """
+    import processing
+    work = tempfile.mkdtemp(prefix="lf_it_infil_")
+    cs, n, x0, y0, depth, rate = 10.0, 20, 400000.0, 300000.0, 0.1, 36.0
+    dem, start = _ponded_basin(work, cs, n, x0, y0, depth)
+
+    deck = os.path.join(work, "deck")
+    processing.run("lisfloodfp:simulate", {
+        "DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+        "START_DEPTH": start, "INFILTRATION": rate,
+        "SIM_TIME": 3600, "SAVEINT": 1800, "SOLVER": 0, "OUTPUTS": [0],
+        "OUTPUT": deck})
+
+    par = open(os.path.join(deck, "model.par")).read().split()
+    check(par[par.index("infiltration") + 1] == "1e-05",
+          "36 mm/hr should be written as 1e-05 m/s")
+
+    rows = _mass(deck)
+    area = (n * cs) ** 2
+    t, vol = float(rows[-1][0]), float(rows[-1][5])
+    check(abs(float(rows[0][5]) - depth * area) < 1e-3 * depth * area,
+          "the ponded start depth was not loaded")
+    expected = (depth - rate / 3.6e6 * t) * area
+    check(abs(vol - expected) < 1e-3 * depth * area,
+          "after %.0f s expected %.2f m3 left, model reports %.2f" % (t, expected, vol))
+    print("  infiltration: %.2f m3 left after %.0f s (expected %.2f) OK" % (vol, t, expected))
+
+
+def test_infiltration_is_refused_where_the_model_would_drop_it():
+    """FV1 never applies infiltration; the deck must be refused, with the reason given."""
+    import processing
+    from qgis.core import QgsProcessingException
+    from lisflood_fp.algs.alg_build_model import SOLVERS
+    work = tempfile.mkdtemp(prefix="lf_it_infil_fv1_")
+    dem, start = _ponded_basin(work, 10.0, 10, 400000.0, 300000.0, 0.1)
+    fv1 = [i for i, (key, _) in enumerate(SOLVERS) if key == "fv1"][0]
+    try:
+        processing.run("lisfloodfp:buildmodel", {
+            "DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+            "START_DEPTH": start, "INFILTRATION": 10.0, "SOLVER": fv1,
+            "OUTPUT": os.path.join(work, "deck")})
+    except QgsProcessingException as exc:
+        check("FV1" in str(exc), "the refusal should say why: %s" % exc)
+        print("  infiltration with FV1: refused with the reason given OK")
+        return
+    check(False, "a deck with infiltration on the FV1 solver was accepted")
+
+
 if __name__ == "__main__":
     app, _provider = _start()
     failures = 0
-    for test in (test_point_inflow_hydrograph, test_channel_network_with_tributary):
+    for test in (test_point_inflow_hydrograph, test_channel_network_with_tributary,
+                 test_infiltration_removes_the_requested_depth,
+                 test_infiltration_is_refused_where_the_model_would_drop_it):
         try:
             test()
         except AssertionError as exc:
