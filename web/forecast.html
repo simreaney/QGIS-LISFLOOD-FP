@@ -1,0 +1,1079 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<meta name="description" content="{{DESCRIPTION}}">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<!--
+  Surface-water flood forecast page, written by the LISFLOOD-FP plugin for QGIS.
+  Keep flood-data.js in the same folder. Everything runs in the browser: the
+  rainfall forecast comes live from Open-Meteo, and the flood maps were predicted
+  from LISFLOOD-FP runs by a statistical emulator when this page was exported.
+-->
+<style>
+  :root {
+    color-scheme: light;
+    --surface: #fcfcfb;
+    --plane: #f3f3f0;
+    --ink: #0b0b0b;
+    --ink-2: #52514e;
+    --ink-muted: #6f6e69;
+    --grid: #e1e0d9;
+    --rule: #c3c2b7;
+    --band-outer: #b6d5f8;
+    --band-inner: #6aabf1;
+    --line: #0f4a96;
+    --accent: #2370cd;
+    --critical: #dc3c3d;
+    --serious: #f18a59;
+    --select: rgba(35, 112, 205, .10);
+    --border: rgba(11, 11, 11, .10);
+    --shadow: 0 1px 3px rgba(11, 11, 11, .10);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --surface: #1a1a19; --plane: #0d0d0d; --ink: #ffffff; --ink-2: #c3c2b7;
+      --ink-muted: #9c9b95; --grid: #2c2c2a; --rule: #383835;
+      --band-outer: #1c5cab; --band-inner: #3987e5; --line: #9ec5f4; --accent: #3987e5;
+      --select: rgba(57, 135, 229, .16);
+      --border: rgba(255, 255, 255, .12); --shadow: 0 1px 3px rgba(0, 0, 0, .5);
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface: #1a1a19; --plane: #0d0d0d; --ink: #ffffff; --ink-2: #c3c2b7;
+    --ink-muted: #9c9b95; --grid: #2c2c2a; --rule: #383835;
+    --band-outer: #1c5cab; --band-inner: #3987e5; --line: #9ec5f4; --accent: #3987e5;
+    --select: rgba(57, 135, 229, .16);
+    --border: rgba(255, 255, 255, .12); --shadow: 0 1px 3px rgba(0, 0, 0, .5);
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--plane); color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header { padding: 18px 20px 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.01em; }
+  header p { margin: 3px 0 0; font-size: 13px; color: var(--ink-2); }
+  main { max-width: 1180px; margin: 0 auto; padding: 16px 16px 32px; }
+
+  .panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: var(--shadow); padding: 16px; margin-bottom: 16px;
+  }
+  .panel h2 { margin: 0 0 2px; font-size: 15px; font-weight: 650; }
+  .panel p.sub { margin: 0 0 12px; font-size: 13px; color: var(--ink-2); }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: flex-end; }
+  .control { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .control > label:not(.check), .control > .label {
+    font-size: 12px; font-weight: 600; color: var(--ink-2);
+    text-transform: uppercase; letter-spacing: .04em;
+  }
+  .segment { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; }
+  .segment button {
+    appearance: none; border: 0; background: transparent; cursor: pointer; min-height: 36px;
+    padding: 7px 13px; font: inherit; font-size: 13px; color: var(--ink-2);
+  }
+  .segment button + button { border-left: 1px solid var(--rule); }
+  .segment button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+  .segment button:disabled { opacity: .45; cursor: not-allowed; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  select {
+    font: inherit; font-size: 13px; color: var(--ink); background: var(--plane);
+    border: 1px solid var(--rule); border-radius: 7px; padding: 7px 8px; min-height: 36px; max-width: 100%;
+  }
+  input[type="range"] { width: min(320px, 80vw); accent-color: var(--accent); height: 36px; }
+  .readout { font-variant-numeric: tabular-nums; font-weight: 650; font-size: 15px; min-height: 36px; display: flex; align-items: center; }
+  label.check { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--ink-2); min-height: 36px; }
+  .tool {
+    appearance: none; border: 1px solid var(--rule); border-radius: 7px; background: var(--plane);
+    cursor: pointer; padding: 7px 12px; font: inherit; font-size: 13px; color: var(--ink); min-height: 36px;
+  }
+  .tool[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+
+  .notice {
+    display: flex; gap: 10px; align-items: flex-start; padding: 11px 13px; border-radius: 8px;
+    font-size: 13.5px; color: var(--ink);
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  .notice + .notice { margin-top: 8px; }
+  .notice .icon { font-weight: 700; color: var(--accent); flex: none; width: 14px; text-align: center; }
+  .notice.error, .notice.critical {
+    background: color-mix(in srgb, var(--critical) 9%, var(--surface));
+    border-color: color-mix(in srgb, var(--critical) 32%, transparent);
+  }
+  .notice.error .icon, .notice.critical .icon { color: var(--critical); }
+  .notice.serious {
+    background: color-mix(in srgb, var(--serious) 12%, var(--surface));
+    border-color: color-mix(in srgb, var(--serious) 45%, transparent);
+  }
+  .notice.serious .icon { color: var(--serious); }
+  #verdict { margin-bottom: 12px; }
+  #verdict:empty { display: none; }
+
+  .map-tools { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; flex-wrap: wrap; }
+  .map-tools .status { font-size: 12.5px; color: var(--ink-2); }
+  #map { width: 100%; height: clamp(320px, 62vh, 560px); border-radius: 8px; background: var(--plane); }
+  .leaflet-container { font: inherit; }
+  .flood-layer { image-rendering: pixelated; }
+  .leaflet-popup-content { font-size: 13px; line-height: 1.45; margin: 10px 14px; }
+  .leaflet-popup-content strong { font-size: 15px; }
+
+  .stats { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 0; }
+  .stat { flex: 1 1 150px; padding: 10px 12px; background: var(--plane); border-radius: 8px; border: 1px solid var(--border); }
+  .stat .k { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-muted); }
+  .stat .v { font-size: 21px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 1px; }
+  .stat .s { font-size: 12px; color: var(--ink-2); }
+
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 12px; font-size: 12.5px; color: var(--ink-2); }
+  .legend .title { font-weight: 600; color: var(--ink); }
+  .legend .item { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .sw { display: inline-block; width: 16px; height: 12px; border-radius: 2px; }
+  .legend .outline { border: 1.5px dashed var(--ink-2); background: transparent; width: 20px; }
+  .legend .stroke { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--line); }
+  .legend .stroke.alert { border-top: 1.5px dashed var(--critical); }
+  .legend .stroke.trained { border-top: 1.5px dotted var(--ink-muted); }
+
+  table.summary { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  table.summary th, table.summary td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  table.summary th:first-child, table.summary td:first-child { text-align: left; }
+  table.summary th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-muted); font-weight: 600; }
+  table.summary td { font-variant-numeric: tabular-nums; }
+  table.summary tr.selected td { background: var(--select); }
+  table.summary td button {
+    appearance: none; border: 0; background: none; padding: 0; font: inherit; color: var(--accent);
+    cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
+  }
+  table.summary tr.selected td button { color: var(--ink); font-weight: 650; text-decoration: none; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; }
+  .chip .dot { display: inline-flex; width: 16px; height: 16px; border-radius: 50%; align-items: center; justify-content: center; color: #fff; font-size: 11px; font-weight: 800; }
+  .chip.likely .dot { background: var(--critical); }
+  .chip.possible .dot { background: var(--serious); }
+  .chip.low { color: var(--ink-2); font-weight: 500; }
+  .scroll { overflow-x: auto; }
+
+  .chart-wrap { position: relative; }
+  #chart { width: 100%; height: 260px; display: block; touch-action: pan-y; }
+  .tooltip {
+    position: absolute; pointer-events: none; background: var(--surface); color: var(--ink);
+    border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0, 0, 0, .15); border-radius: 7px;
+    padding: 7px 10px; font-size: 12.5px; white-space: nowrap; z-index: 5;
+  }
+  .tooltip .t { color: var(--ink-2); margin-bottom: 3px; }
+  .tooltip .row { display: flex; align-items: center; gap: 7px; }
+  .tooltip .row b { font-variant-numeric: tabular-nums; }
+  .tooltip .key { display: inline-block; width: 12px; height: 0; border-top: 2px solid var(--line); }
+  .tooltip .key.band { border-top: 6px solid var(--band-inner); }
+  .tooltip .key.outer { border-top: 6px solid var(--band-outer); }
+
+  footer { max-width: 1180px; margin: 0 auto; padding: 0 20px 40px; font-size: 12.5px; color: var(--ink-2); }
+  footer h3 { font-size: 13px; margin: 0 0 6px; color: var(--ink); }
+  footer ul { margin: 0 0 14px; padding-left: 18px; }
+  footer li { margin-bottom: 4px; }
+  a { color: var(--accent); }
+
+  .spinner {
+    display: inline-block; width: 13px; height: 13px; border-radius: 50%;
+    border: 2px solid var(--rule); border-top-color: var(--accent);
+    animation: spin .8s linear infinite; vertical-align: -2px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+  .you-are-here { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 2px solid #fff; box-shadow: 0 0 0 1px var(--accent), 0 1px 4px rgba(0,0,0,.4); }
+  @media (max-width: 600px) {
+    main { padding: 12px 12px 24px; }
+    .panel { padding: 12px; }
+    .segment button { padding: 7px 10px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1 id="title">{{TITLE}}</h1>
+  <p id="subtitle">Surface-water flood forecast, worked out in your browser from a live rainfall forecast.</p>
+</header>
+
+<main>
+  <noscript><div class="panel"><div class="notice error"><span class="icon">!</span>
+    <span>This page needs JavaScript.</span></div></div></noscript>
+
+  <div class="panel" id="status-panel">
+    <div class="notice info" id="status" role="status" aria-live="polite">
+      <span class="icon"><span class="spinner"></span></span>
+      <span id="status-text">Loading the flood maps…</span>
+    </div>
+  </div>
+
+  <div class="panel" id="controls-panel" hidden>
+    <div class="controls">
+      <div class="control">
+        <span class="label" id="view-label">View</span>
+        <div class="segment" role="group" aria-labelledby="view-label">
+          <button type="button" id="view-forecast" aria-pressed="true">Forecast</button>
+          <button type="button" id="view-explore" aria-pressed="false">Explore by rainfall</button>
+        </div>
+      </div>
+      <div class="control forecast-only">
+        <span class="label" id="show-label">Map</span>
+        <div class="segment" role="group" aria-labelledby="show-label">
+          <button type="button" data-show="depth" aria-pressed="true">Depth</button>
+          <button type="button" data-show="chance" aria-pressed="false">Chance of flooding</button>
+        </div>
+      </div>
+      <div class="control forecast-only" id="pct-control">
+        <span class="label" id="pct-label">Rainfall</span>
+        <div class="segment" role="group" aria-labelledby="pct-label">
+          <button type="button" data-pct="50" aria-pressed="false">Median</button>
+          <button type="button" data-pct="90" aria-pressed="true">90th percentile</button>
+        </div>
+      </div>
+      <div class="control forecast-only">
+        <label for="model">Forecast</label>
+        <select id="model"></select>
+      </div>
+      <div class="control forecast-only">
+        <span class="label">Check</span>
+        <label class="check"><input type="checkbox" id="storm"> Add a test storm tomorrow</label>
+      </div>
+      <div class="control explore-only" hidden>
+        <label for="rain">Rainfall</label>
+        <input type="range" id="rain" min="0" max="10" step="0.1" value="5">
+      </div>
+      <div class="control explore-only" hidden>
+        <span class="label">&nbsp;</span>
+        <span class="readout" id="rain-readout" aria-live="polite"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" id="map-panel" hidden>
+    <h2 id="map-title">Flood depth</h2>
+    <p class="sub" id="map-sub"></p>
+    <div id="verdict"></div>
+    <div class="map-tools">
+      <button type="button" class="tool" id="locate" aria-pressed="false">Show my location</button>
+      <button type="button" class="tool" id="refresh">Refresh forecast</button>
+      <span class="status" id="locate-status" aria-live="polite"></span>
+    </div>
+    <div id="map" role="region" aria-label="Flood map"></div>
+    <div class="stats" id="stats"></div>
+    <div class="legend" id="legend"></div>
+  </div>
+
+  <div class="panel forecast-only" id="days-panel" hidden>
+    <h2>Day by day</h2>
+    <p class="sub" id="days-sub">Choose a day to map it.</p>
+    <div class="scroll"><table class="summary" id="days"></table></div>
+  </div>
+
+  <div class="panel forecast-only" id="chart-panel" hidden>
+    <h2>Rainfall forecast</h2>
+    <p class="sub" id="chart-sub"></p>
+    <div class="chart-wrap">
+      <svg id="chart" role="img" aria-label="Rainfall forecast with the spread between forecasts"></svg>
+      <div class="tooltip" id="tooltip" hidden></div>
+    </div>
+    <div class="legend" id="chart-legend"></div>
+  </div>
+</main>
+
+<footer>
+  <h3>How this works</h3>
+  <ul id="how"></ul>
+  <h3>Limitations</h3>
+  <ul id="limits"></ul>
+  <h3>Credits</h3>
+  <p id="credits">Rainfall forecasts from <a href="https://open-meteo.com/">Open-Meteo.com</a>
+     (CC BY 4.0). Flood model: <a href="https://www.seamlesswave.com/LISFLOOD8.0.html">LISFLOOD-FP</a>,
+     run through the LISFLOOD-FP plugin for QGIS. Maps &copy; OpenStreetMap contributors and
+     OpenTopoMap; imagery &copy; Esri. Built after the
+     <a href="https://github.com/DurhamARC/ManyFEWS">ManyFEWS</a> flood early warning system.</p>
+</footer>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="flood-data.js"></script>
+<script>/*FORECAST_CORE*/</script>
+<script>
+(function () {
+  'use strict';
+
+  const Core = window.ForecastCore;
+  const $ = (id) => document.getElementById(id);
+  const R = 6378137;
+  const ENSEMBLE_URL = 'https://ensemble-api.open-meteo.com/v1/ensemble';
+  const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
+  const REFRESH_MS = 60 * 60 * 1000;
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+  const state = {
+    meta: null, em: null, raw: null, analysis: null, alertRain: Infinity,
+    view: 'forecast', show: 'depth', pct: 90, select: 'all', storm: false,
+    model: null, fetchedAt: null, explore: 0,
+    map: null, overlay: null, canvas: null, lookup: null, depth: null, chance: null,
+    pending: false, userMarker: null, userCircle: null,
+  };
+
+  // -- small helpers ---------------------------------------------------------------
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach((k) => {
+      if (k === 'text') node.textContent = attrs[k];
+      else if (k === 'class') node.className = attrs[k];
+      else node.setAttribute(k, attrs[k]);
+    });
+    (children || []).forEach((c) => node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c));
+    return node;
+  }
+  function remember(key, value) { try { localStorage.setItem('lisflood-forecast.' + key, value); } catch (e) { /* private mode */ } }
+  function recall(key) { try { return localStorage.getItem('lisflood-forecast.' + key); } catch (e) { return null; } }
+  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+
+  const fmtRate = (v) => (!isFinite(v) ? '–' : v === 0 ? '0' : v >= 10 ? v.toFixed(0) : v.toFixed(1));
+  const hoursText = (h) => h + (h === 1 ? ' hour' : ' hours');
+  function spellText(r) {
+    const h = state.meta.window_hours;
+    return fmtRate(r) + ' mm/hr over ' + hoursText(h) + ' (' + fmtRate(r * h) + ' mm)';
+  }
+  function fmtArea(cells) {
+    const m2 = cells * state.meta.grid.pixel_m2;
+    const ha = m2 / 1e4;
+    if (ha >= 100) return Math.round(ha).toLocaleString() + ' ha';
+    if (ha >= 1) return ha.toFixed(1) + ' ha';
+    return Math.round(m2).toLocaleString() + ' m²';
+  }
+  const fmtDepth = (d) => (d >= 10 ? d.toFixed(0) : d.toFixed(2)) + ' m';
+  function alertText() {
+    const ha = state.meta.alert_ha;
+    if (!(ha > 0)) return 'any area';
+    return ha >= 1 ? ha.toLocaleString() + ' ha' : Math.round(ha * 1e4).toLocaleString() + ' m²';
+  }
+  function modelLabel(id) {
+    const found = state.meta.models.find((m) => m[0] === id);
+    return found ? found[1] : id;
+  }
+
+  function setStatus(text, kind, busy) {
+    const notice = $('status');
+    notice.className = 'notice ' + (kind || 'info');
+    const icon = notice.querySelector('.icon');
+    icon.textContent = '';
+    if (busy) icon.appendChild(el('span', { class: 'spinner' }));
+    else icon.textContent = kind === 'error' ? '!' : 'i';
+    $('status-text').textContent = text;
+    $('status-panel').hidden = false;
+  }
+
+  // -- days ------------------------------------------------------------------------
+  function dayLabel(key) {
+    const now = Date.now() / 1000;
+    const offset = state.analysis ? state.analysis.offset : 0;
+    if (key === Core.localDay(now, offset)) return 'Today';
+    if (key === Core.localDay(now + 86400, offset)) return 'Tomorrow';
+    return new Date(key + 'T12:00:00Z').toLocaleDateString(undefined,
+      { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  }
+  function selection() {
+    const a = state.analysis;
+    if (state.select === 'all') return a.overall;
+    return a.days.find((d) => d.key === state.select) || a.overall;
+  }
+  /** 'over the next 7 days', 'today', 'tomorrow' or 'on Sat 29 Nov'. */
+  function whenPhrase(sel) {
+    if (sel.key === 'all') return 'over the next ' + state.analysis.days.length + ' days';
+    const label = dayLabel(sel.key);
+    return label === 'Today' || label === 'Tomorrow' ? label.toLowerCase() : 'on ' + label;
+  }
+  const whenText = (sel) => { const p = whenPhrase(sel); return p.charAt(0).toUpperCase() + p.slice(1); };
+  function membersFlooding(sorted) {
+    return isFinite(state.alertRain) ? sorted.length - Core.lowerBound(sorted, state.alertRain) : 0;
+  }
+
+  // -- the map ---------------------------------------------------------------------
+  function initMap() {
+    const m = state.meta;
+    const map = state.map = L.map('map', { zoomControl: true });
+    // none of these needs a key, and all work from a page opened from disk
+    const streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    }).addTo(map);
+    const aerial = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19, attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics',
+    });
+    const terrain = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+      subdomains: 'abc', maxZoom: 17,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
+    });
+    L.control.layers({ 'Streets': streets, 'Aerial photo': aerial, 'Terrain': terrain }, null,
+                     { position: 'topright' }).addTo(map);
+    L.control.scale({ imperial: false }).addTo(map);
+    map.attributionControl.addAttribution('Rainfall: <a href="https://open-meteo.com/">Open-Meteo</a>');
+
+    state.canvas = document.createElement('canvas');
+    state.canvas.width = m.grid.width;
+    state.canvas.height = m.grid.height;
+    state.overlay = L.imageOverlay(BLANK, m.bounds, { opacity: 0.85, interactive: false, className: 'flood-layer' }).addTo(map);
+    L.polygon(m.outline, { color: '#52514e', weight: 1.5, dashArray: '6 4', fill: false, interactive: false }).addTo(map);
+
+    state.lookup = new Int32Array(m.grid.width * m.grid.height).fill(-1);
+    const pos = state.em.position;
+    for (let i = 0; i < state.em.n; i++) state.lookup[pos[i]] = i;
+
+    map.invalidateSize();
+    map.fitBounds(m.bounds);
+    map.on('click', onMapClick);
+  }
+
+  function rgb(hex) {
+    const v = parseInt(hex.slice(1), 16);
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  }
+
+  function paint(kind, values) {
+    const m = state.meta;
+    const em = state.em;
+    const classes = (kind === 'depth' ? m.depth_classes : m.chance_classes).map((c) => ({ lo: c[0], rgb: rgb(c[1]) }));
+    const ctx = state.canvas.getContext('2d');
+    const image = ctx.createImageData(m.grid.width, m.grid.height);
+    const px = image.data;
+    const lowest = classes[0].lo;
+    for (let i = 0; i < em.n; i++) {
+      if (em.onset[i] < 0) continue;              // water there with no rain: not flooding
+      const v = values[i];
+      if (!(v >= lowest)) continue;
+      let c = classes.length - 1;
+      while (v < classes[c].lo) c--;
+      const o = em.position[i] * 4;
+      const colour = classes[c].rgb;
+      px[o] = colour[0]; px[o + 1] = colour[1]; px[o + 2] = colour[2]; px[o + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    state.overlay.setUrl(state.canvas.toDataURL('image/png'));
+  }
+
+  function insideOutline(lat, lng) {
+    const pts = state.meta.outline;
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const yi = pts[i][0], xi = pts[i][1], yj = pts[j][0], xj = pts[j][1];
+      if ((yi > lat) !== (yj > lat) && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+
+  function cellAt(latlng) {
+    const g = state.meta.grid;
+    const [x0, y0, x1, y1] = state.meta.mercator;
+    const x = R * latlng.lng * Math.PI / 180;
+    const y = R * Math.log(Math.tan(Math.PI / 4 + latlng.lat * Math.PI / 360));
+    const col = Math.floor((x - x0) / ((x1 - x0) / g.width));
+    const row = Math.floor((y1 - y) / ((y1 - y0) / g.height));
+    if (col < 0 || row < 0 || col >= g.width || row >= g.height) return null;
+    return state.lookup[row * g.width + col];
+  }
+
+  function onMapClick(e) {
+    const m = state.meta;
+    const em = state.em;
+    const i = cellAt(e.latlng);
+    if (i === null || (i < 0 && !insideOutline(e.latlng.lat, e.latlng.lng))) return;
+    const box = el('div');
+    const line = (text, strong) => box.appendChild(el(strong ? 'strong' : 'div', { text: text }));
+    if (i < 0) {
+      line('No flooding here', true);
+      line('Not deeper than ' + m.threshold + ' m at any rainfall the model was run for (up to ' + spellText(m.trained[1]) + ').');
+    } else if (em.onset[i] < 0) {
+      line('Water here without rain', true);
+      line('A river, pond or lake: it is wet with no rain at all, so it is not shown as flooding.');
+    } else {
+      if (state.view === 'forecast' && state.show === 'chance' && state.chance) {
+        const sel = selection();
+        const c = state.chance[i];
+        line(Math.round(c * 100) + '% chance of flooding', true);
+        line(Math.round(c * sel.sorted.length) + ' of ' + sel.sorted.length + ' forecasts flood this spot ' +
+             whenPhrase(sel) + '.');
+      } else if (state.depth) {
+        const d = state.depth[i];
+        line(d >= m.threshold ? fmtDepth(d) + ' deep' : 'Not flooded', true);
+        if (d < m.threshold) line('Less than ' + m.threshold + ' m of water.');
+      }
+      const o = em.onset[i];
+      line(isFinite(o) ? 'Floods from about ' + spellText(o) + '.'
+                       : 'Does not flood with the rainfall the model was run for.');
+    }
+    L.popup({ maxWidth: 280 }).setLatLng(e.latlng).setContent(box).openOn(state.map);
+  }
+
+  // -- location --------------------------------------------------------------------
+  function wireLocate() {
+    const button = $('locate');
+    button.addEventListener('click', () => {
+      if (state.userMarker) {
+        state.map.removeLayer(state.userMarker);
+        if (state.userCircle) state.map.removeLayer(state.userCircle);
+        state.userMarker = state.userCircle = null;
+        button.setAttribute('aria-pressed', 'false');
+        button.textContent = 'Show my location';
+        $('locate-status').textContent = '';
+        return;
+      }
+      if (!navigator.geolocation) { $('locate-status').textContent = 'This browser cannot share its location.'; return; }
+      $('locate-status').textContent = 'Finding you…';
+      navigator.geolocation.getCurrentPosition((pos) => {
+        const ll = [pos.coords.latitude, pos.coords.longitude];
+        state.userMarker = L.marker(ll, { icon: L.divIcon({ className: '', html: '<span class="you-are-here" style="display:block"></span>', iconSize: [14, 14] }) })
+          .addTo(state.map).bindPopup('You are here');
+        if (pos.coords.accuracy) {
+          state.userCircle = L.circle(ll, { radius: pos.coords.accuracy, weight: 1, fillOpacity: 0.08 }).addTo(state.map);
+        }
+        state.map.panTo(ll);
+        button.setAttribute('aria-pressed', 'true');
+        button.textContent = 'Hide my location';
+        $('locate-status').textContent = insideOutline(ll[0], ll[1]) ? '' : 'You are outside the modelled area.';
+      }, (err) => {
+        $('locate-status').textContent = err.code === err.PERMISSION_DENIED
+          ? 'Location permission was refused.' : 'Your location could not be found.';
+      }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+    });
+  }
+
+  // -- panels ----------------------------------------------------------------------
+  function stats(tiles) {
+    const box = $('stats');
+    box.textContent = '';
+    tiles.forEach((t) => box.appendChild(el('div', { class: 'stat' }, [
+      el('div', { class: 'k', text: t[0] }), el('div', { class: 'v', text: t[1] }),
+      el('div', { class: 's', text: t[2] || '' })])));
+  }
+
+  function legend(kind) {
+    const m = state.meta;
+    const box = $('legend');
+    box.textContent = '';
+    const classes = kind === 'depth' ? m.depth_classes : m.chance_classes;
+    box.appendChild(el('span', { class: 'title', text: kind === 'depth' ? 'Depth' : 'Chance of flooding' }));
+    classes.forEach((c, k) => {
+      const next = classes[k + 1];
+      const lo = kind === 'depth' ? c[0] : Math.round(c[0] * 100);
+      const unit = kind === 'depth' ? ' m' : '%';
+      const text = next ? lo + '–' + (kind === 'depth' ? next[0] : Math.round(next[0] * 100)) + unit
+                        : (kind === 'depth' ? 'over ' + lo + unit : lo + unit + ' or more');
+      box.appendChild(el('span', { class: 'item' }, [el('span', { class: 'sw', style: 'background:' + c[1] }), text]));
+    });
+    box.appendChild(el('span', { class: 'item' }, [el('span', { class: 'sw outline' }), 'Modelled area']));
+  }
+
+  function verdict(notices) {
+    const box = $('verdict');
+    box.textContent = '';
+    notices.forEach((n) => box.appendChild(el('div', { class: 'notice ' + n.kind }, [
+      el('span', { class: 'icon', text: n.kind === 'info' ? 'i' : '!' }),
+      el('span', {}, [el('strong', { text: n.title + ' ' }), n.text])])));
+  }
+
+  function deepest(depth) {
+    const em = state.em;
+    let max = 0;
+    for (let i = 0; i < em.n; i++) if (em.onset[i] >= 0 && depth[i] > max) max = depth[i];
+    return max;
+  }
+
+  function renderForecast() {
+    const m = state.meta;
+    const em = state.em;
+    const sel = selection();
+    const sorted = sel.sorted;
+    const r = Core.percentile(sorted, state.pct);
+    const k = membersFlooding(sorted);
+    const flooding = isFinite(state.alertRain) && r >= state.alertRain;
+    const single = state.analysis.members === 1;
+    const pctName = single ? 'the forecast'
+      : state.pct === 50 ? 'the median forecast' : 'the 90th-percentile forecast';
+    const when = whenText(sel);
+    const notices = [];
+    if (flooding) {
+      notices.push({ kind: 'critical', title: 'Flooding forecast.',
+        text: when + ', ' + pctName + ' has ' + spellText(r) + ', enough to flood ' +
+              fmtArea(em.floodedCells(r)) + ' deeper than ' + m.threshold + ' m. ' + k + ' of ' +
+              sorted.length + ' forecasts flood more than ' + alertText() + '.' });
+    } else {
+      notices.push({ kind: 'info', title: 'No significant flooding forecast.',
+        text: when + ', ' + pctName + ' has ' + spellText(r) + '. ' + (isFinite(state.alertRain)
+          ? 'More than ' + alertText() + ' floods from about ' + fmtRate(state.alertRain) +
+            ' mm/hr; ' + k + ' of ' + sorted.length + ' forecasts reach that.'
+          : 'Even the heaviest rainfall the model was run for floods less than ' + alertText() + '.') });
+    }
+    if (r > m.trained[1]) {
+      notices.push({ kind: 'serious', title: 'Heavier than the model was run for.',
+        text: 'The map shows the flooding at ' + fmtRate(m.trained[1]) + ' mm/hr, the heaviest rate the model was run for, so the real flooding would be worse.' });
+    }
+    verdict(notices);
+
+    if (state.show === 'depth') {
+      state.depth = em.depthAt(r, state.depth);
+      paint('depth', state.depth);
+      legend('depth');
+      $('map-title').textContent = 'Flood depth: ' + (sel.key === 'all' ? 'worst of the next ' + state.analysis.days.length + ' days' : dayLabel(sel.key));
+      $('map-sub').textContent = 'Deepest flooding from the heaviest ' + hoursText(m.window_hours) +
+        ' of rain in ' + pctName + '. Click the map for the depth at a spot.';
+      stats([
+        ['Rainfall', fmtRate(r) + ' mm/hr', 'over ' + hoursText(m.window_hours) +
+          (single ? '' : state.pct === 50 ? ', median' : ', 90th percentile')],
+        ['Flooded area', fmtArea(em.floodedCells(r)), 'deeper than ' + m.threshold + ' m'],
+        ['Deepest', fmtDepth(deepest(state.depth)), 'outside rivers and ponds'],
+        ['Forecasts flooding', k + ' of ' + sorted.length, 'more than ' + alertText()],
+      ]);
+    } else {
+      state.chance = em.chance(sorted, state.chance);
+      paint('chance', state.chance);
+      legend('chance');
+      let half = 0, any = 0;
+      for (let i = 0; i < em.n; i++) {
+        if (state.chance[i] >= 0.5) half++;
+        if (state.chance[i] > 0) any++;
+      }
+      $('map-title').textContent = 'Chance of flooding: ' + (sel.key === 'all' ? 'next ' + state.analysis.days.length + ' days' : dayLabel(sel.key));
+      $('map-sub').textContent = 'Share of the ' + sorted.length + ' forecasts whose heaviest ' +
+        hoursText(m.window_hours) + ' of rain floods each spot deeper than ' + m.threshold + ' m.';
+      stats([
+        ['Forecasts flooding', k + ' of ' + sorted.length, 'more than ' + alertText()],
+        ['Likely to flood', fmtArea(half), '50% chance or more'],
+        ['Could flood', fmtArea(any), 'in at least one forecast'],
+        ['Rainfall range', fmtRate(Core.percentile(sorted, 10)) + '–' + fmtRate(Core.percentile(sorted, 90)) + ' mm/hr',
+         '80% of forecasts, over ' + hoursText(m.window_hours)],
+      ]);
+    }
+    renderDays();
+    drawChart();
+  }
+
+  function renderExplore() {
+    const m = state.meta;
+    const em = state.em;
+    const r = state.explore;
+    state.depth = em.depthAt(r, state.depth);
+    paint('depth', state.depth);
+    legend('depth');
+    $('rain-readout').textContent = spellText(r);
+    $('map-title').textContent = 'Flood depth for a chosen rainfall';
+    $('map-sub').textContent = 'Move the slider to see the flooding from ' + hoursText(m.window_hours) +
+      ' of rain at any rate the model was run for. Click the map for the depth at a spot.';
+    verdict([]);
+    stats([
+      ['Rainfall', fmtRate(r) + ' mm/hr', 'over ' + hoursText(m.window_hours) + ' (' + fmtRate(r * m.window_hours) + ' mm)'],
+      ['Flooded area', fmtArea(em.floodedCells(r)), 'deeper than ' + m.threshold + ' m'],
+      ['Deepest', fmtDepth(deepest(state.depth)), 'outside rivers and ponds'],
+    ]);
+  }
+
+  function render() {
+    if (state.view === 'forecast' && state.analysis) renderForecast();
+    else renderExplore();
+  }
+  function scheduleRender() {
+    if (state.pending) return;
+    state.pending = true;
+    requestAnimationFrame(() => { state.pending = false; render(); });
+  }
+
+  function outlook(sorted) {
+    const k = membersFlooding(sorted);
+    const share = sorted.length ? k / sorted.length : 0;
+    if (share >= 0.5) return ['likely', 'Flooding likely'];
+    if (share >= 0.1) return ['possible', 'Flooding possible'];
+    if (k > 0) return ['low', 'Small chance'];
+    return ['low', 'No flooding'];
+  }
+
+  function renderDays() {
+    const a = state.analysis;
+    const table = $('days');
+    table.textContent = '';
+    const pctHead = state.pct === 50 ? 'median' : '90th pct';
+    table.appendChild(el('thead', {}, [el('tr', {}, [
+      el('th', { text: 'Day' }), el('th', { text: 'Median rain' }), el('th', { text: '90th pct rain' }),
+      el('th', { text: 'Chance of flooding' }), el('th', { text: 'Flooded area (' + pctHead + ')' }),
+      el('th', { text: 'Outlook' })])]));
+    const body = el('tbody');
+    const rows = [a.overall].concat(a.days);
+    rows.forEach((d) => {
+      const sorted = d.sorted;
+      const label = d.key === 'all' ? 'Next ' + a.days.length + ' days' : dayLabel(d.key) + (d.partial ? ' (part)' : '');
+      const button = el('button', { type: 'button', text: label });
+      button.addEventListener('click', () => { state.select = d.key; scheduleRender(); });
+      const k = membersFlooding(sorted);
+      const r = Core.percentile(sorted, state.pct);
+      const look = outlook(sorted);
+      const chip = el('span', { class: 'chip ' + look[0] },
+        look[0] === 'low' ? [look[1]] : [el('span', { class: 'dot', text: '!' }), look[1]]);
+      const row = el('tr', { class: d.key === state.select ? 'selected' : '' }, [
+        el('td', {}, [button]),
+        el('td', { text: fmtRate(Core.percentile(sorted, 50)) + ' mm/hr' }),
+        el('td', { text: fmtRate(Core.percentile(sorted, 90)) + ' mm/hr' }),
+        el('td', { text: sorted.length ? Math.round(100 * k / sorted.length) + '%' : '–' }),
+        el('td', { text: fmtArea(state.em.floodedCells(r)) }),
+        el('td', {}, [chip])]);
+      if (d.key === state.select) row.setAttribute('aria-selected', 'true');
+      body.appendChild(row);
+    });
+    table.appendChild(body);
+    $('days-sub').textContent = 'Rain is the heaviest ' + hoursText(state.meta.window_hours) +
+      ' each day. The chance of flooding is the share of forecasts that flood more than ' + alertText() +
+      '. Choose a day to map it.';
+  }
+
+  // -- the chart -------------------------------------------------------------------
+  function niceCeiling(v) {
+    const mag = Math.pow(10, Math.floor(Math.log10(v)));
+    for (const step of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (v <= step * mag) return step * mag;
+    return 10 * mag;
+  }
+
+  function drawChart() {
+    const a = state.analysis;
+    const m = state.meta;
+    const svg = $('chart');
+    const bands = a.bands;
+    const w = svg.clientWidth || 800;
+    const h = svg.clientHeight || 260;
+    const pad = { top: 14, right: 14, bottom: 30, left: 46 };
+    const iw = w - pad.left - pad.right;
+    const ih = h - pad.top - pad.bottom;
+    const top = Math.max.apply(null, bands.map((b) => b.p90).filter(isFinite).concat([0]));
+    const refs = [];
+    if (isFinite(state.alertRain)) refs.push(state.alertRain);
+    const yMax = niceCeiling(Math.max(top, refs.length ? refs[0] : 0, 0.5) * 1.15);
+    const first = a.days[0].first;
+    const x = (i) => pad.left + (bands.length > 1 ? (i / (bands.length - 1)) * iw : iw / 2);
+    const y = (v) => pad.top + ih - (Math.min(v, yMax) / yMax) * ih;
+    const NS = 'http://www.w3.org/2000/svg';
+    const make = (tag, attrs, text) => {
+      const node = document.createElementNS(NS, tag);
+      Object.keys(attrs).forEach((k) => node.setAttribute(k, attrs[k]));
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    svg.textContent = '';
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+
+    // the chosen day, behind everything
+    if (state.select !== 'all') {
+      const d = a.days.find((dd) => dd.key === state.select);
+      if (d) {
+        const x0 = x(Math.max(d.first - first, 0)), x1 = x(d.last - first);
+        svg.appendChild(make('rect', { x: x0, y: pad.top, width: Math.max(x1 - x0, 2), height: ih, fill: 'var(--select)' }));
+      }
+    }
+    for (let f = 0; f <= 4; f++) {
+      const v = (yMax * f) / 4;
+      svg.appendChild(make('line', { x1: pad.left, x2: w - pad.right, y1: y(v), y2: y(v), stroke: 'var(--grid)', 'stroke-width': 1 }));
+      svg.appendChild(make('text', { x: pad.left - 8, y: y(v) + 4, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--ink-muted)' },
+        v % 1 ? v.toFixed(1) : String(v)));
+    }
+    a.days.forEach((d, k) => {
+      const i0 = Math.max(d.first - first, 0);
+      if (k > 0) svg.appendChild(make('line', { x1: x(i0), x2: x(i0), y1: pad.top, y2: pad.top + ih, stroke: 'var(--grid)', 'stroke-width': 1 }));
+      const mid = (x(i0) + x(d.last - first)) / 2;
+      const label = dayLabel(d.key);
+      if (x(d.last - first) - x(i0) > 34) {
+        svg.appendChild(make('text', { x: mid, y: h - 10, 'text-anchor': 'middle', 'font-size': 11, fill: 'var(--ink-muted)' },
+          label.length > 9 && iw / a.days.length < 70 ? label.split(' ')[0] : label));
+      }
+    });
+    svg.appendChild(make('text', { x: 12, y: pad.top + ih / 2, transform: 'rotate(-90 12 ' + (pad.top + ih / 2) + ')',
+      'text-anchor': 'middle', 'font-size': 11, fill: 'var(--ink-2)' }, 'mm/hr, ' + m.window_hours + '-hour mean'));
+
+    const area = (lo, hi) => {
+      let d = '';
+      bands.forEach((b, i) => { d += (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(b[hi]).toFixed(1); });
+      for (let i = bands.length - 1; i >= 0; i--) d += 'L' + x(i).toFixed(1) + ',' + y(bands[i][lo]).toFixed(1);
+      return d + 'Z';
+    };
+    const valid = bands.every((b) => isFinite(b.p10));
+    if (valid && a.members > 1) {
+      svg.appendChild(make('path', { d: area('p10', 'p90'), fill: 'var(--band-outer)' }));
+      svg.appendChild(make('path', { d: area('p25', 'p75'), fill: 'var(--band-inner)' }));
+    }
+    let line = '';
+    bands.forEach((b, i) => { if (isFinite(b.p50)) line += (line ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(b.p50).toFixed(1); });
+    svg.appendChild(make('path', { d: line, fill: 'none', stroke: 'var(--line)', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+
+    if (isFinite(state.alertRain) && state.alertRain <= yMax) {
+      const ya = y(state.alertRain);
+      svg.appendChild(make('line', { x1: pad.left, x2: w - pad.right, y1: ya, y2: ya, stroke: 'var(--critical)', 'stroke-width': 1.5, 'stroke-dasharray': '5 3' }));
+      svg.appendChild(make('text', { x: w - pad.right, y: ya - 6, 'text-anchor': 'end', 'font-size': 11.5, 'font-weight': 600, fill: 'var(--critical)' },
+        'Flooding over ' + alertText() + ' starts'));
+    }
+    if (m.trained[1] <= yMax) {
+      const yt = y(m.trained[1]);
+      svg.appendChild(make('line', { x1: pad.left, x2: w - pad.right, y1: yt, y2: yt, stroke: 'var(--ink-muted)', 'stroke-width': 1.5, 'stroke-dasharray': '1.5 3' }));
+      svg.appendChild(make('text', { x: pad.left + 6, y: yt - 6, 'font-size': 11, fill: 'var(--ink-2)' }, 'Heaviest rain the model was run for'));
+    }
+
+    // hover: a hairline that snaps to the nearest hour, and one tooltip for every band
+    const hair = make('line', { y1: pad.top, y2: pad.top + ih, stroke: 'var(--ink-2)', 'stroke-width': 1, visibility: 'hidden' });
+    const dot = make('circle', { r: 4, fill: 'var(--line)', stroke: 'var(--surface)', 'stroke-width': 2, visibility: 'hidden' });
+    svg.appendChild(hair);
+    svg.appendChild(dot);
+    const hit = make('rect', { x: pad.left, y: pad.top, width: iw, height: ih, fill: 'transparent', tabindex: 0, style: 'cursor:pointer' });
+    svg.appendChild(hit);
+    const tip = $('tooltip');
+    const indexAt = (clientX) => {
+      const box = svg.getBoundingClientRect();
+      const px = ((clientX - box.left) / box.width) * w;
+      return Math.max(0, Math.min(bands.length - 1, Math.round(((px - pad.left) / iw) * (bands.length - 1))));
+    };
+    const show = (i) => {
+      const b = bands[i];
+      hair.setAttribute('x1', x(i)); hair.setAttribute('x2', x(i)); hair.setAttribute('visibility', 'visible');
+      if (isFinite(b.p50)) { dot.setAttribute('cx', x(i)); dot.setAttribute('cy', y(b.p50)); dot.setAttribute('visibility', 'visible'); }
+      // an hour's rain is reported at its end, so a window ending at midnight is 24:00
+      const hour = new Date((b.time + a.offset) * 1000).getUTCHours();
+      const end = (hour === 0 ? '24' : String(hour).padStart(2, '0')) + ':00';
+      tip.textContent = '';
+      tip.appendChild(el('div', { class: 't',
+        text: hoursText(m.window_hours) + ' to ' + end + ', ' + dayLabel(Core.localDay(b.time - 1, a.offset)) }));
+      const row = (cls, value, label) => tip.appendChild(el('div', { class: 'row' }, [
+        el('span', { class: 'key ' + cls }), el('b', { text: value }), label]));
+      row('', fmtRate(b.p50) + ' mm/hr', 'median');
+      if (a.members > 1) {
+        row('band', fmtRate(b.p25) + '–' + fmtRate(b.p75), 'middle half');
+        row('outer', fmtRate(b.p10) + '–' + fmtRate(b.p90), '80% of forecasts');
+      }
+      tip.hidden = false;
+      const box = svg.getBoundingClientRect();
+      const left = (x(i) / w) * box.width;
+      tip.style.left = Math.min(Math.max(left + 12, 0), box.width - tip.offsetWidth) + 'px';
+      tip.style.top = '8px';
+    };
+    const hide = () => { hair.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.hidden = true; };
+    let focusIndex = bands.length - 1;
+    hit.addEventListener('pointermove', (e) => show(indexAt(e.clientX)));
+    hit.addEventListener('pointerleave', hide);
+    hit.addEventListener('blur', hide);
+    hit.addEventListener('focus', () => show(focusIndex));
+    hit.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        focusIndex = Math.max(0, Math.min(bands.length - 1, focusIndex + (e.key === 'ArrowLeft' ? -1 : 1)));
+        show(focusIndex);
+        e.preventDefault();
+      }
+    });
+    hit.addEventListener('click', (e) => {
+      const i = indexAt(e.clientX) + first;
+      const d = a.days.find((dd) => i >= dd.first && i <= dd.last);
+      if (d) { state.select = state.select === d.key ? 'all' : d.key; scheduleRender(); }
+    });
+
+    $('chart-sub').textContent = 'Mean rate over the ' + hoursText(m.window_hours) + ' to each hour, from ' +
+      a.members + (a.members === 1 ? ' forecast' : ' forecasts') + ' by ' + modelLabel(state.model) +
+      '. Click a day to map it.';
+    const lg = $('chart-legend');
+    lg.textContent = '';
+    if (a.members > 1) {
+      lg.appendChild(el('span', { class: 'item' }, [el('span', { class: 'sw', style: 'background:var(--band-outer)' }), '80% of forecasts']));
+      lg.appendChild(el('span', { class: 'item' }, [el('span', { class: 'sw', style: 'background:var(--band-inner)' }), 'Middle half']));
+    }
+    lg.appendChild(el('span', { class: 'item' }, [el('span', { class: 'stroke' }), a.members > 1 ? 'Median' : 'Forecast']));
+    if (isFinite(state.alertRain)) lg.appendChild(el('span', { class: 'item' }, [el('span', { class: 'stroke alert' }), 'Flooding starts']));
+    lg.appendChild(el('span', { class: 'item' }, [el('span', { class: 'stroke trained' }), 'Heaviest rain the model was run for']));
+  }
+
+  // -- forecast --------------------------------------------------------------------
+  async function fetchForecast(model) {
+    const m = state.meta;
+    const params = new URLSearchParams({
+      latitude: m.centre[0].toFixed(4), longitude: m.centre[1].toFixed(4),
+      hourly: 'precipitation', timeformat: 'unixtime', timezone: 'auto', forecast_days: '16',
+      past_days: String(Math.min(92, Math.ceil((m.window_hours - 1) / 24))),
+    });
+    let url = FORECAST_URL;
+    if (model !== 'best_match') { url = ENSEMBLE_URL; params.set('models', model); }
+    const response = await fetch(url + '?' + params.toString());
+    let body = null;
+    try { body = await response.json(); } catch (e) { body = null; }
+    if (!response.ok || !body || body.error) {
+      throw new Error((body && body.reason) || ('Open-Meteo answered HTTP ' + response.status + '.'));
+    }
+    return body;
+  }
+
+  function analyseForecast() {
+    const m = state.meta;
+    const raw = state.storm ? Core.addTestStorm(state.raw, m.window_hours, m.trained[1]) : state.raw;
+    state.analysis = Core.analyse(raw, m.window_hours);
+    if (state.select !== 'all' && !state.analysis.days.some((d) => d.key === state.select)) state.select = 'all';
+  }
+
+  async function refresh() {
+    setStatus('Fetching the rainfall forecast from Open-Meteo…', 'info', true);
+    try {
+      state.raw = await fetchForecast(state.model);
+      state.fetchedAt = new Date();
+      analyseForecast();
+      $('view-forecast').disabled = false;
+      const a = state.analysis;
+      // one deterministic forecast has no spread to take a percentile of
+      document.querySelectorAll('#pct-control button').forEach((b) => { b.disabled = a.members === 1; });
+      setStatus(modelLabel(state.model) + ': ' + a.members + (a.members === 1 ? ' forecast' : ' forecasts') +
+        ', fetched at ' + state.fetchedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+        '. ' + (state.storm ? 'A test storm has been added tomorrow.' : 'Updates every hour while the page is open.'),
+        state.storm ? 'serious' : 'info', false);
+    } catch (e) {
+      console.error(e);
+      state.analysis = null;
+      $('view-forecast').disabled = true;
+      setStatus('The rainfall forecast could not be fetched (' + e.message + ') You can still explore the flooding by rainfall.', 'error', false);
+      setView('explore');
+      return;
+    }
+    setView(state.view);
+  }
+
+  // -- controls --------------------------------------------------------------------
+  function setView(view) {
+    state.view = view === 'forecast' && state.analysis ? 'forecast' : 'explore';
+    $('view-forecast').setAttribute('aria-pressed', String(state.view === 'forecast'));
+    $('view-explore').setAttribute('aria-pressed', String(state.view === 'explore'));
+    document.querySelectorAll('.forecast-only').forEach((n) => { n.hidden = state.view !== 'forecast'; });
+    document.querySelectorAll('.explore-only').forEach((n) => { n.hidden = state.view !== 'explore'; });
+    scheduleRender();
+  }
+
+  function pressed(group, attr, value) {
+    document.querySelectorAll(group + ' button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset[attr] === String(value))));
+  }
+
+  function wireControls() {
+    const m = state.meta;
+    $('view-forecast').addEventListener('click', () => setView('forecast'));
+    $('view-explore').addEventListener('click', () => setView('explore'));
+    document.querySelectorAll('[data-show]').forEach((b) => b.addEventListener('click', () => {
+      state.show = b.dataset.show;
+      document.querySelectorAll('[data-show]').forEach((o) => o.setAttribute('aria-pressed', String(o === b)));
+      scheduleRender();
+    }));
+    document.querySelectorAll('[data-pct]').forEach((b) => b.addEventListener('click', () => {
+      state.pct = Number(b.dataset.pct);
+      pressed('#pct-control', 'pct', state.pct);
+      remember('pct', state.pct);
+      scheduleRender();
+    }));
+    pressed('#pct-control', 'pct', state.pct);
+
+    const select = $('model');
+    m.models.forEach((mm) => select.appendChild(el('option', { value: mm[0], text: mm[1] })));
+    select.value = state.model;
+    select.addEventListener('change', () => {
+      state.model = select.value;
+      remember('model', state.model);
+      refresh();
+    });
+    $('storm').addEventListener('change', (e) => {
+      state.storm = e.target.checked;
+      if (!state.raw) return;
+      analyseForecast();
+      setStatus(state.storm
+        ? 'A test storm has been added tomorrow, at rates from ' + fmtRate(m.trained[1] / 4) + ' to ' + fmtRate(m.trained[1]) +
+          ' mm/hr across the forecasts. Untick it to see the real forecast.'
+        : 'Showing the real forecast again.', state.storm ? 'serious' : 'info', false);
+      scheduleRender();
+    });
+    $('refresh').addEventListener('click', refresh);
+
+    const slider = $('rain');
+    slider.max = String(m.trained[1]);
+    slider.step = String(m.trained[1] / 200);
+    slider.value = String(state.explore);
+    slider.addEventListener('input', () => { state.explore = Number(slider.value); scheduleRender(); });
+
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { if (state.view === 'forecast' && state.analysis) drawChart(); }, 150);
+    });
+  }
+
+  function describe() {
+    const m = state.meta;
+    const how = $('how');
+    const limits = $('limits');
+    const add = (list, text) => list.appendChild(el('li', { text: text }));
+    add(how, 'LISFLOOD-FP, a 2D flood inundation model, was run ' + m.runs + ' times on a ' +
+      m.grid.model_cellsize + ' m grid with rainfall from ' + fmtRate(m.trained[0]) + ' to ' + fmtRate(m.trained[1]) +
+      ' mm/hr' + (m.inflow !== null ? ' and the river inflow held at ' + m.inflow + ' m³/s' : '') +
+      '. A statistical emulator (' + m.method.toLowerCase() + ') predicts the deepest flooding for any rate in between' +
+      (m.skill ? '; tested on runs it had not seen, it matched the flooded area with a critical success index of ' +
+        m.skill.csi.toFixed(2) + ' and the depth to within ' + m.skill.rmse.toFixed(2) + ' m (RMSE).' : '.'));
+    add(how, 'When the page opens, it fetches the hourly rainfall forecast for the middle of the area (' +
+      m.centre[0].toFixed(3) + ', ' + m.centre[1].toFixed(3) + ') from Open-Meteo. An ensemble forecast is many ' +
+      'runs of a weather model with slightly different starts; their spread shows how sure the forecast is.');
+    add(how, 'Each forecast\'s heaviest ' + hoursText(m.window_hours) + ' of rain, matching the storm the model was run with' +
+      (m.peak_to_mean > 1.01 ? ' (whose peak is ' + m.peak_to_mean.toFixed(2) + ' times its mean)' : '') +
+      ', is turned into a flood map. "Median" maps the middle forecast; "90th percentile" a wetter case that only ' +
+      '1 in 10 forecasts exceed. "Chance of flooding" is the share of forecasts that flood each spot deeper than ' +
+      m.threshold + ' m.');
+    add(limits, 'The flood maps are only as good as the model: its elevation data, roughness, and what it leaves out, ' +
+      'such as drains, culverts and buildings it does not resolve.');
+    add(limits, 'Rainfall is taken at one point, from weather models whose grid cells are 2 to 25 km across. ' +
+      'They smooth out the intense, local showers that cause most surface-water flooding.');
+    add(limits, 'Only the heaviest ' + hoursText(m.window_hours) + ' count: rain before or after, and how wet the ground already is, are left out.');
+    add(limits, 'Above ' + fmtRate(m.trained[1]) + ' mm/hr the page shows the flooding at that rate, so it under-states flooding from heavier rain.');
+    if (m.tapered) add(limits, 'The lowest rate the model was run for is ' + fmtRate(m.trained[0]) +
+      ' mm/hr; below it, depths are scaled down in proportion to nothing at no rain.');
+    add(limits, 'This is not an official warning. Follow the advice of your national flood warning service.');
+    $('subtitle').textContent = 'Surface-water flood forecast, worked out in your browser from a live rainfall forecast. Flood maps built ' + m.created + '.';
+  }
+
+  async function main() {
+    const data = window.FLOOD_DATA;
+    if (!data || !data.meta) {
+      setStatus('flood-data.js is missing. Keep it in the same folder as this page.', 'error', false);
+      return;
+    }
+    state.meta = data.meta;
+    if (typeof L === 'undefined') {
+      setStatus('The map library could not be loaded. This page needs an internet connection.', 'error', false);
+      return;
+    }
+    try {
+      setStatus('Unpacking the flood maps…', 'info', true);
+      await nextFrame();
+      state.em = await Core.Emulator.load(data);
+    } catch (e) {
+      console.error(e);
+      setStatus(e.message, 'error', false);
+      return;
+    }
+    const m = state.meta;
+    state.alertRain = state.em.rainToFlood(m.alert_ha * 1e4 / m.grid.pixel_m2);
+    const stored = recall('model');
+    state.model = m.models.some((mm) => mm[0] === stored) ? stored : m.model;
+    state.pct = recall('pct') === '50' ? 50 : 90;
+    state.explore = m.trained[1] / 2;
+    describe();
+    $('controls-panel').hidden = false;
+    $('map-panel').hidden = false;
+    await nextFrame();
+    initMap();
+    wireControls();
+    wireLocate();
+    await refresh();
+    setInterval(refresh, REFRESH_MS);
+  }
+
+  main();
+})();
+</script>
+</body>
+</html>

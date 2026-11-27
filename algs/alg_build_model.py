@@ -54,6 +54,7 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
     TS_TIME_FIELD = "TS_TIME_FIELD"; TS_VALUE_FIELD = "TS_VALUE_FIELD"; TS_UNITS = "TS_UNITS"
     RAIN = "RAIN"; RAIN_UNITS = "RAIN_UNITS"
     INFILTRATION = "INFILTRATION"; INFILTRATION_GRID = "INFILTRATION_GRID"
+    INFLOW_PEAK = "INFLOW_PEAK"; RAIN_PEAK = "RAIN_PEAK"
     RIVER = "RIVER"
     RIVER_WIDTH = "RIVER_WIDTH"; RIVER_MANNING = "RIVER_MANNING"
     RIVER_BED_UP = "RIVER_BED_UP"; RIVER_BED_DN = "RIVER_BED_DN"
@@ -94,6 +95,13 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             "run without it. An infiltration grid is read only by the sub-grid model "
             "(set up through the additional keywords); its nodata cells take the "
             "uniform rate.\n\n"
+            "The advanced 'combined peak inflow' and 'peak rainfall' settings rescale "
+            "the forcing for a scenario without editing the layers: every discharge "
+            "boundary is multiplied by one factor so that their peaks add up to the "
+            "value given, and the rainfall profile is scaled so its peak matches "
+            "(with no profile, a constant rate is applied for the whole run). Water "
+            "level boundaries are not changed. Leave them empty to use the forcing "
+            "as given.\n\n"
             "No executable is needed to build a deck.")
 
     # -- parameters ------------------------------------------------------
@@ -240,6 +248,16 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
                 self.INFILTRATION_GRID,
                 self.tr("Infiltration rate grid, mm/hr (sub-grid model only)"),
                 optional=True),
+            QgsProcessingParameterNumber(
+                self.INFLOW_PEAK,
+                self.tr("Scale inflows to a combined peak of (m3/s, empty = as given)"),
+                type=QgsProcessingParameterNumber.Double, defaultValue=None,
+                minValue=0.0, optional=True),
+            QgsProcessingParameterNumber(
+                self.RAIN_PEAK,
+                self.tr("Scale rainfall to a peak of (mm/hr, empty = as given)"),
+                type=QgsProcessingParameterNumber.Double, defaultValue=None,
+                minValue=0.0, optional=True),
             QgsProcessingParameterString(
                 self.EXTRA_PAR, self.tr("Additional .par keywords, one per line"),
                 defaultValue="", optional=True, multiLine=True),
@@ -323,6 +341,8 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             if outflow is not None:
                 edges = [outflow] + list(edges)
         river_segments = self._read_river(parameters, context, crs, spec, series, feedback)
+        points, edges, series, river_segments, inflow = self._scale_inflows(
+            parameters, context, points, edges, series, river_segments, spec, feedback)
         series = self._convert_series(series, points, edges, spec, feedback,
                                       river_segments)
 
@@ -342,6 +362,15 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             par.set("bdyfile", "bc.bdy")
 
         rain = self._read_rain(parameters, context)
+        rain_peak = self._optional_number(parameters, self.RAIN_PEAK, context)
+        if rain_peak is not None:
+            try:
+                rain = BC.rain_at_peak(
+                    rain, rain_peak,
+                    self.parameterAsDouble(parameters, self.SIM_TIME, context))
+            except BC.BCError as exc:
+                raise QgsProcessingException(str(exc))
+            feedback.pushInfo("Rainfall scaled to a peak of %g mm/hr." % rain_peak)
         if rain is not None:
             BC.write_timeseries(os.path.join(deck, "rain.txt"), rain)
             par.set("rainfall", "rain.txt")
@@ -374,7 +403,8 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         par_path = par.write(os.path.join(deck, "model.par"))
         feedback.pushInfo("Deck written to %s" % deck)
         return {"PAR_FILE": par_path, "DECK_FOLDER": deck,
-                "RESULTS_FOLDER": results_dir}
+                "RESULTS_FOLDER": results_dir, "INFLOW_PEAK": inflow,
+                "RAIN_PEAK": max(rain.values) if rain is not None else 0.0}
 
     # -- pieces ----------------------------------------------------------
     def _check_crs(self, crs, feedback):
@@ -655,6 +685,40 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             par.set("infiltration", "%g" % BC.infiltration_to_model(rate))
             feedback.pushInfo("Infiltration of %g mm/hr written as %g m/s."
                               % (rate, BC.infiltration_to_model(rate)))
+
+    def _optional_number(self, parameters, name, context):
+        """A number the caller may leave unset, where 0 is a real value, not 'unset'."""
+        value = parameters.get(name)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return self.parameterAsDouble(parameters, name, context)
+
+    def _scale_inflows(self, parameters, context, points, edges, series,
+                       river_segments, spec, feedback):
+        """Rescale every discharge boundary so their peaks add up to INFLOW_PEAK.
+
+        Done before the per-metre conversion of the series, while they are still in
+        m3/s. Returns the (possibly scaled) boundaries and the combined peak in m3/s.
+        """
+        nominal = BC.inflow_peak(points, edges, series, river_segments, spec)
+        target = self._optional_number(parameters, self.INFLOW_PEAK, context)
+        if target is None:
+            return points, edges, series, river_segments, nominal
+        if nominal <= 0:
+            if target == 0:
+                return points, edges, series, river_segments, 0.0
+            raise QgsProcessingException(self.tr(
+                "A combined peak inflow of %g m3/s was asked for, but the model has no "
+                "discharge boundary (QFIX or QVAR) to scale. Add an inflow boundary "
+                "first: its location and hydrograph shape are kept, and only its "
+                "size is changed." % target))
+        factor = target / nominal
+        feedback.pushInfo(
+            "Inflows scaled by %.6g, from a combined peak of %g m3/s to %g m3/s."
+            % (factor, nominal, target))
+        points, edges, series, river_segments = BC.scale_inflows(
+            points, edges, series, river_segments, factor)
+        return points, edges, series, river_segments, target
 
     def _read_rain(self, parameters, context):
         rows = self.parameterAsMatrix(parameters, self.RAIN, context) or []

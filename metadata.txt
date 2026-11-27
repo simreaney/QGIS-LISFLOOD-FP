@@ -10,7 +10,10 @@ email=sim.reaney@durham.ac.uk
 about=Drives the LISFLOOD-FP 2D hydraulic flood model from QGIS. Builds the model deck
     from your layers (DEM, Manning's n, boundary points, rainfall, infiltration, time
     series), runs the model with live progress and cancellation, and loads the results
-    as styled, georeferenced layers wired to the temporal controller.
+    as styled, georeferenced layers wired to the temporal controller. An emulator
+    trained on a range of inflows and rainfall rates predicts maximum flood depth for
+    any other inflow or rainfall in about a second, and can be exported as a
+    surface-water flood forecast web page driven by Open-Meteo rainfall forecasts.
     The plugin does not distribute LISFLOOD-FP itself; it compiles or locates a copy
     from your own source checkout.
 
@@ -19,6 +22,18 @@ repository=https://github.com/simreaney/QGIS-LISFLOOD-FP
 homepage=https://github.com/simreaney/QGIS-LISFLOOD-FP
 
 changelog=
+    Unreleased
+    - Emulator: a new tab in the panel, and three Processing algorithms, that run
+      the model over a range of inflows, rainfall rates or both, then fit every
+      cell's maximum depth so any other inflow or rainfall is predicted in a second.
+      Four methods (monotone interpolation, rating curve, Gaussian process with an
+      uncertainty map, and the floodEm.py polynomial), compared by predicting
+      held-out runs. Cancelled training resumes without re-running completed runs
+    - Forecast web page: export a rainfall emulator as a page that fetches the
+      Open-Meteo ensemble rainfall forecast in the browser and maps the flood depth
+      and chance of flooding it brings, after ManyFEWS. No server needed
+    - Build model deck: optional "combined peak inflow" and "peak rainfall"
+      parameters rescale the forcing of a scenario without editing the layers
     0.1.5
     - Infiltration: a uniform rate in mm/hr in the panel and the Processing
       algorithms, plus an infiltration grid for the sub-grid model. The rate is
@@ -46,7 +61,7 @@ changelog=
     - First public release: build, run and map LISFLOOD-FP models from QGIS
     - Tracker, repository and homepage now point to the plugin's own GitHub repository
 
-tags=hydrology,flood,inundation,hydraulic,raster,lisflood,modelling
+tags=hydrology,flood,inundation,hydraulic,raster,lisflood,modelling,emulator
 
 category=Analysis
 icon=icons/lisflood.svg

@@ -25,6 +25,7 @@ from ..core.runner import RunnerError, probe
 from ..gis import settings
 from ..gis.loader import load_results
 from ..qt_compat import enum_value, monospace_font
+from .emulator_tab import EmulatorTab
 from .task import RunTask
 
 
@@ -43,6 +44,8 @@ class LisfloodDock(QDockWidget):
         tabs = QTabWidget()
         tabs.addTab(self._scroll(self._setup_tab()), self.tr("Model"))
         tabs.addTab(self._run_tab(), self.tr("Run"))
+        self.emulator = EmulatorTab(self)
+        tabs.addTab(self._scroll(self.emulator), self.tr("Emulator"))
         self.tabs = tabs
 
         outer = QWidget()
@@ -320,12 +323,17 @@ class LisfloodDock(QDockWidget):
             self.binary_label.setText(self.tr("<b>Executable problem:</b> %s") % exc)
 
     # -- actions ---------------------------------------------------------
-    def _collect(self):
+    def _collect(self, require_deck=True):
+        """The Model tab as buildmodel parameters.
+
+        The emulator builds one deck per scenario in its own folder, so it asks for
+        the set-up without the deck folder.
+        """
         dem = self.dem_combo.currentLayer()
         if dem is None:
-            raise ValueError(self.tr("Choose a DEM."))
+            raise ValueError(self.tr("Choose a DEM on the Model tab."))
         deck = self.deck_widget.filePath()
-        if not deck:
+        if require_deck and not deck:
             raise ValueError(self.tr("Choose a deck folder."))
 
         edges = []
@@ -365,8 +373,9 @@ class LisfloodDock(QDockWidget):
             "AUTO_OUTFLOW_WIDTH": self.auto_outflow_width.value(),
             "RAIN": rain,
             "INFILTRATION": self.infiltration.value(),
-            "OUTPUT": deck,
         }
+        if require_deck:
+            params["OUTPUT"] = deck
         params.update(river_params)
         if self.extent_box.isChecked():
             params["EXTENT"] = self.extent_box.outputExtent()

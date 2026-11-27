@@ -51,23 +51,53 @@ def _shader(classes, minv=None, maxv=None):
     return shader
 
 
+def _transparent_range(renderer, lo, hi):
+    """Make values from `lo` to `hi` fully transparent."""
+    transparency = QgsRasterTransparency()
+    entry = QgsRasterTransparency.TransparentSingleValuePixel()
+    try:
+        entry.min = float(lo)
+        entry.max = float(hi)
+        entry.percentTransparent = 100.0
+    except AttributeError:          # Qt6/QGIS4 spelling
+        entry.setMin(float(lo))
+        entry.setMax(float(hi))
+        entry.setPercentTransparent(100.0)
+    transparency.setTransparentSingleValuePixelList([entry])
+    renderer.setRasterTransparency(transparency)
+
+
 def style_depth(layer, min_depth=0.01):
     """Blue depth ramp with everything below `min_depth` fully transparent."""
     renderer = QgsSingleBandPseudoColorRenderer(
         layer.dataProvider(), 1, _shader(DEPTH_CLASSES))
-    transparency = QgsRasterTransparency()
-    entry = QgsRasterTransparency.TransparentSingleValuePixel()
     # cover the dry 0.000 cells and anything below the display threshold
-    try:
-        entry.min = -0.001
-        entry.max = float(min_depth)
-        entry.percentTransparent = 100.0
-    except AttributeError:          # Qt6/QGIS4 spelling
-        entry.setMin(-0.001)
-        entry.setMax(float(min_depth))
-        entry.setPercentTransparent(100.0)
-    transparency.setTransparentSingleValuePixelList([entry])
-    renderer.setRasterTransparency(transparency)
+    _transparent_range(renderer, -0.001, min_depth)
+    layer.setRenderer(renderer)
+    layer.triggerRepaint()
+    return layer
+
+
+#: sequential ramps for maps that are not depths (fractions of the band's range)
+UNCERTAINTY_RAMP = [(0.0, "#efedf5"), (0.5, "#9e9ac8"), (1.0, "#3f007d")]
+ONSET_RAMP = [(0.0, "#7f0000"), (0.5, "#fc8d59"), (1.0, "#fff7ec")]
+
+
+def style_ramp(layer, ramp, band=1, transparent_below=None):
+    """Stretch `ramp` over one band's range; optionally hide values below a threshold.
+
+    Used for the emulator's uncertainty and onset maps, where a per-layer stretch is
+    what is wanted -- unlike depths, these are not compared between layers.
+    """
+    prov = layer.dataProvider()
+    stats = prov.bandStatistics(band)
+    lo, hi = stats.minimumValue, stats.maximumValue
+    if not hi > lo:
+        hi = lo + 1.0
+    classes = [(lo + f * (hi - lo), c) for f, c in ramp]
+    renderer = QgsSingleBandPseudoColorRenderer(prov, band, _shader(classes))
+    if transparent_below is not None:
+        _transparent_range(renderer, min(lo, 0.0) - 1.0, transparent_below)
     layer.setRenderer(renderer)
     layer.triggerRepaint()
     return layer

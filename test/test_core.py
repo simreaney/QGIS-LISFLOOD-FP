@@ -379,3 +379,51 @@ def test_single_mass_record_gets_no_tolerance():
     _write_mass(work, 43.2, 1)
     check(adjudicate(work, "res", 21600, 0).status == TRUNCATED,
           "a run with one mass record has no measurable interval and stopped early")
+
+
+def _scaling_deck():
+    """A point QFIX, an edge QVAR, a channel QFIX and an HVAR, on a 10 m grid."""
+    from core.river import point as P
+    spec = gridio.GridSpec(20, 20, 0.0, 0.0, 10.0, -9999.0)
+    points = [bc.PointBC(55, 55, "QFIX", bc.to_model_discharge(4.0, 10.0), None),
+              bc.PointBC(105, 105, "HVAR", None, "tide")]
+    edges = [bc.EdgeBC("W", 0.0, 50.0, "QVAR", None, "hydro")]       # 5 cells
+    series = [bc.Series("hydro", "seconds", [0, 600, 1200], [0.0, 10.0, 2.0]),
+              bc.Series("tide", "seconds", [0, 1200], [3.0, 3.5])]
+    rivers = [[P(0, 100, 5, 0.03, 9, "QFIX", "6.0"), P(190, 100, 5, 0.03, 8, "FREE", None)]]
+    return spec, points, edges, series, rivers
+
+
+def test_inflow_peak_sums_every_discharge_boundary():
+    spec, points, edges, series, rivers = _scaling_deck()
+    # 4 (point QFIX) + 10 (edge QVAR peak) + 6 (channel QFIX); the HVAR is a level
+    check(abs(bc.inflow_peak(points, edges, series, rivers, spec) - 20.0) < 1e-9)
+    # a series shared by two boundaries is injected twice
+    twice = edges + [bc.EdgeBC("E", 0.0, 50.0, "QVAR", None, "hydro")]
+    check(abs(bc.inflow_peak(points, twice, series, rivers, spec) - 30.0) < 1e-9)
+
+
+def test_scale_inflows_keeps_shapes_and_levels():
+    spec, points, edges, series, rivers = _scaling_deck()
+    p, e, s, r = bc.scale_inflows(points, edges, series, rivers, 2.5)
+    check(abs(bc.inflow_peak(p, e, s, r, spec) - 50.0) < 1e-9)
+    hydro = [x for x in s if x.name == "hydro"][0]
+    check(hydro.values == [0.0, 25.0, 5.0] and hydro.times == [0, 600, 1200])
+    tide = [x for x in s if x.name == "tide"][0]
+    check(tide.values == [3.0, 3.5], "water levels must not be scaled")
+    check(p[1] == points[1] and r[0][1] == rivers[0][1])
+    check(abs(float(r[0][0].bcvalue) - 15.0) < 1e-9)
+
+
+def test_rain_at_peak():
+    profile = bc.Series("rain", "seconds", [0, 600, 1200], [0.0, 8.0, 2.0])
+    scaled = bc.rain_at_peak(profile, 20.0, 3600)
+    check(scaled.values == [0.0, 20.0, 5.0] and scaled.times == profile.times)
+    constant = bc.rain_at_peak(None, 12.0, 3600)
+    check(constant.times == [0.0, 3600.0] and constant.values == [12.0, 12.0])
+    check(bc.rain_at_peak(profile, 0.0, 3600) is None, "a peak of 0 means no rain")
+    try:
+        bc.rain_at_peak(bc.Series("rain", "seconds", [0, 10], [0.0, 0.0]), 5.0, 3600)
+        raise AssertionError("an all-zero profile has no shape to scale")
+    except bc.BCError:
+        pass
