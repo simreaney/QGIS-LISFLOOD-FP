@@ -3,7 +3,7 @@ name=QGIS-LISFLOOD-FP
 qgisMinimumVersion=3.28
 qgisMaximumVersion=4.99
 description=Build, run and map LISFLOOD-FP hydraulic flood inundation models
-version=0.1.5
+version=0.2
 author=Sim Reaney
 email=sim.reaney@durham.ac.uk
 
@@ -22,7 +22,7 @@ repository=https://github.com/simreaney/QGIS-LISFLOOD-FP
 homepage=https://github.com/simreaney/QGIS-LISFLOOD-FP
 
 changelog=
-    Unreleased
+    0.2
     - Emulator: a new tab in the panel, and three Processing algorithms, that run
       the model over a range of inflows, rainfall rates or both, then fit every
       cell's maximum depth so any other inflow or rainfall is predicted in a second.
