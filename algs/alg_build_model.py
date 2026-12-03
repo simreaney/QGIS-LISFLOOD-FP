@@ -6,14 +6,14 @@ from qgis.core import (QgsCoordinateTransform, QgsProcessingException,
                        QgsProcessingParameterBoolean, QgsProcessingParameterCrs,
                        QgsProcessingParameterEnum, QgsProcessingParameterExtent,
                        QgsProcessingParameterFeatureSource, QgsProcessingParameterField,
-                       QgsProcessingParameterFolderDestination,
+                       QgsProcessingParameterFile, QgsProcessingParameterFolderDestination,
                        QgsProcessingParameterMatrix, QgsProcessingParameterNumber,
                        QgsProcessingParameterRasterLayer, QgsProcessingParameterString,
                        QgsProcessing)
 
 from ..core import bc as BC
 from ..core import gridio
-from ..core.river import write_river
+from ..core.river import scale_roughness, write_river
 from ..core.par import ParFile
 from ..gis import rasterprep
 from ..gis.vectorprep import VectorPrepError, build_river
@@ -52,9 +52,10 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
     AUTO_OUTFLOW = "AUTO_OUTFLOW"; AUTO_OUTFLOW_WIDTH = "AUTO_OUTFLOW_WIDTH"
     TIMESERIES = "TIMESERIES"; TS_NAME_FIELD = "TS_NAME_FIELD"
     TS_TIME_FIELD = "TS_TIME_FIELD"; TS_VALUE_FIELD = "TS_VALUE_FIELD"; TS_UNITS = "TS_UNITS"
-    RAIN = "RAIN"; RAIN_UNITS = "RAIN_UNITS"
+    RAIN = "RAIN"; RAIN_UNITS = "RAIN_UNITS"; RAIN_FILE = "RAIN_FILE"
     INFILTRATION = "INFILTRATION"; INFILTRATION_GRID = "INFILTRATION_GRID"
     INFLOW_PEAK = "INFLOW_PEAK"; RAIN_PEAK = "RAIN_PEAK"
+    ROUGHNESS_SCALE = "ROUGHNESS_SCALE"
     RIVER = "RIVER"
     RIVER_WIDTH = "RIVER_WIDTH"; RIVER_MANNING = "RIVER_MANNING"
     RIVER_BED_UP = "RIVER_BED_UP"; RIVER_BED_DN = "RIVER_BED_DN"
@@ -102,6 +103,11 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             "(with no profile, a constant rate is applied for the whole run). Water "
             "level boundaries are not changed. Leave them empty to use the forcing "
             "as given.\n\n"
+            "The advanced 'multiply all roughness' setting scales every Manning's n "
+            "the plugin writes -- the grid, the uniform value and the channel "
+            "network's -- by one factor, keeping a roughness map's pattern while "
+            "changing its level. Roughness typed into the additional keywords is "
+            "not changed.\n\n"
             "No executable is needed to build a deck.")
 
     # -- parameters ------------------------------------------------------
@@ -167,6 +173,11 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             headers=["Time", "Rain (mm/hr)"], defaultValue=[], optional=True))
         add(QgsProcessingParameterEnum(
             self.RAIN_UNITS, self.tr("Rainfall time units"), options=UNITS, defaultValue=0))
+        add(QgsProcessingParameterFile(
+            self.RAIN_FILE,
+            self.tr("Rainfall file, used when the table is empty (CSV of time s, mm/hr, "
+                    "e.g. from 'Download GEM rainfall')"),
+            optional=True, fileFilter="Rainfall (*.csv *.txt);;All files (*)"))
         add(QgsProcessingParameterNumber(
             self.INFILTRATION, self.tr("Infiltration rate (mm/hr, 0 = none)"),
             type=QgsProcessingParameterNumber.Double, defaultValue=0.0, minValue=0.0))
@@ -258,6 +269,11 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
                 self.tr("Scale rainfall to a peak of (mm/hr, empty = as given)"),
                 type=QgsProcessingParameterNumber.Double, defaultValue=None,
                 minValue=0.0, optional=True),
+            QgsProcessingParameterNumber(
+                self.ROUGHNESS_SCALE,
+                self.tr("Multiply all roughness by (empty = as given)"),
+                type=QgsProcessingParameterNumber.Double, defaultValue=None,
+                minValue=0.0, optional=True),
             QgsProcessingParameterString(
                 self.EXTRA_PAR, self.tr("Additional .par keywords, one per line"),
                 defaultValue="", optional=True, multiLine=True),
@@ -308,11 +324,13 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
 
         manning = self.parameterAsRasterLayer(parameters, self.MANNING, context)
         n_value = self.parameterAsDouble(parameters, self.MANNING_VALUE, context)
-        par.set("fpfric", "%g" % n_value)
+        roughness = self._roughness_scale(parameters, context, feedback)
+        par.set("fpfric", "%g" % (n_value * (roughness or 1.0)))
         if manning is not None:
             path = os.path.join(deck, "manning.asc")
             rasterprep.write_grid(manning, spec, crs, path, resample=resample,
-                                  fill_nodata=n_value)
+                                  fill_nodata=n_value, scale=roughness,
+                                  decimal_precision=6 if roughness else 3)
             written.append(path)
             par.set("manningfile", "manning.asc")
 
@@ -341,6 +359,8 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             if outflow is not None:
                 edges = [outflow] + list(edges)
         river_segments = self._read_river(parameters, context, crs, spec, series, feedback)
+        if river_segments and roughness:
+            river_segments = scale_roughness(river_segments, roughness)
         points, edges, series, river_segments, inflow = self._scale_inflows(
             parameters, context, points, edges, series, river_segments, spec, feedback)
         series = self._convert_series(series, points, edges, spec, feedback,
@@ -693,6 +713,20 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             return None
         return self.parameterAsDouble(parameters, name, context)
 
+    def _roughness_scale(self, parameters, context, feedback):
+        """The roughness multiplier, or None to leave roughness as given."""
+        factor = self._optional_number(parameters, self.ROUGHNESS_SCALE, context)
+        if factor is None or factor == 1.0:
+            return None
+        if factor <= 0:
+            raise QgsProcessingException(self.tr(
+                "Roughness can only be multiplied by a number above 0 (got %g): "
+                "Manning's n of 0 is frictionless flow, which the model cannot run."
+                % factor))
+        feedback.pushInfo("Roughness multiplied by %g: the Manning's n grid, the "
+                          "uniform value and channel n." % factor)
+        return factor
+
     def _scale_inflows(self, parameters, context, points, edges, series,
                        river_segments, spec, feedback):
         """Rescale every discharge boundary so their peaks add up to INFLOW_PEAK.
@@ -730,9 +764,15 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
                 values.append(float(rows[i + 1]))
             except (TypeError, ValueError):
                 continue
-        if not times:
+        if times:
+            return BC.Series("rain", units, times, values)
+        path = self.parameterAsFile(parameters, self.RAIN_FILE, context)
+        if not path:
             return None
-        return BC.Series("rain", units, times, values)
+        try:
+            return BC.read_rain_file(path)
+        except BC.BCError as exc:
+            raise QgsProcessingException(str(exc))
 
     def _run_control(self, par, parameters, context):
         sim = self.parameterAsDouble(parameters, self.SIM_TIME, context)

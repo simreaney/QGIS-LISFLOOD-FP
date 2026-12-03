@@ -103,6 +103,36 @@ def style_ramp(layer, ramp, band=1, transparent_below=None):
     return layer
 
 
+#: fraction of sensitivity runs that flood a cell, fixed 0..1 so maps compare
+FREQUENCY_CLASSES = [(0.0, "#fff7bc"), (0.5, "#fe9929"), (1.0, "#662506")]
+#: spread of maximum depth across sensitivity runs
+SPREAD_RAMP = [(0.0, "#f2f0f7"), (0.5, "#9e9ac8"), (1.0, "#54278f")]
+
+
+def style_fraction(layer):
+    """0..1 on a fixed ramp; cells no run floods are transparent."""
+    renderer = QgsSingleBandPseudoColorRenderer(
+        layer.dataProvider(), 1, _shader(FREQUENCY_CLASSES))
+    _transparent_range(renderer, -1.0, 1e-6)
+    layer.setRenderer(renderer)
+    layer.triggerRepaint()
+    return layer
+
+
+def style_contingency(layer):
+    """Hits, false alarms and misses as categories, with readable legend labels."""
+    from qgis.core import QgsPalettedRasterRenderer
+    from ..core import performance as P
+    classes = []
+    for code, label, colour, alpha in P.CLASSES:
+        c = QColor(colour)
+        c.setAlpha(alpha)
+        classes.append(QgsPalettedRasterRenderer.Class(code, c, label))
+    layer.setRenderer(QgsPalettedRasterRenderer(layer.dataProvider(), 1, classes))
+    layer.triggerRepaint()
+    return layer
+
+
 def style_elevation(layer):
     """`.elev`/`.mxe` are already masked with -9999, so nodata alone is enough."""
     prov = layer.dataProvider()

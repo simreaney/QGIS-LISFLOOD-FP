@@ -12,13 +12,14 @@ from qgis.core import (QgsProcessingException, QgsProcessingMultiStepFeedback,
 from ..core import emulator as E
 from ..gis import emulator_io as EIO
 from ..gis import settings
-from ..gis.runner import run_model
 from ..qt_compat import advanced_flag
+from . import ensemble
 from .alg_build_model import BuildModelAlgorithm
 
 #: what VARIABLES offers, in order
 VARIABLE_CHOICES = (["inflow"], ["rain"], ["inflow", "rain"])
 VARIABLE_LABELS = ["Inflow", "Rainfall", "Inflow and rainfall"]
+_LOAD_ERRORS = (E.EmulatorError, ValueError, KeyError, OSError)
 
 
 class TrainEmulatorAlgorithm(BuildModelAlgorithm):
@@ -118,8 +119,6 @@ class TrainEmulatorAlgorithm(BuildModelAlgorithm):
 
     # -- execution -------------------------------------------------------
     def processAlgorithm(self, parameters, context, feedback):
-        import processing          # only available inside a running QGIS
-
         variables = VARIABLE_CHOICES[self.parameterAsEnum(parameters, self.VARIABLES, context)]
         try:
             inflows = (E.parse_values(self.parameterAsString(
@@ -150,7 +149,8 @@ class TrainEmulatorAlgorithm(BuildModelAlgorithm):
             crs = dem.crs() if dem is not None else None
 
         path = EIO.manifest_path(folder)
-        previous = self._previous_runs(path) if reuse else {}
+        previous = (ensemble.previous_runs(path, E.load_manifest, _LOAD_ERRORS)
+                    if reuse else {})
         manifest = {
             "format": E.FORMAT,
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -183,60 +183,11 @@ class TrainEmulatorAlgorithm(BuildModelAlgorithm):
         feedback.pushInfo("Training on %d scenario(s): %s."
                           % (len(runs), ", ".join(r["label"] for r in runs)))
         steps = QgsProcessingMultiStepFeedback(len(runs) + 1, feedback)
-        durations = []
-        cancelled = False
-        for i, run in enumerate(runs):
-            if feedback.isCanceled():
-                cancelled = True
-                break
-            steps.setCurrentStep(i)
-            feedback.pushInfo("")
-            feedback.pushInfo("Run %d of %d: %s" % (i + 1, len(runs), self._describe(run)))
-            deck = os.path.join(folder, run["deck"])
-            before = run.pop("previous", None)
-            child = dict(parameters)
-            child.update({self.OUTPUT: deck, self.OUTPUTS_P: [0], self.SAVEINT: sim_time,
-                          self.INFLOW_PEAK: run["inflow"], self.RAIN_PEAK: run["rain"]})
-            built = processing.run("lisfloodfp:buildmodel", child, context=context,
-                                   feedback=steps, is_child_algorithm=True)
-            run["fingerprint"] = EIO.deck_fingerprint(deck)
-
-            if (before and before.get("status") == "completed"
-                    and before.get("fingerprint") == run["fingerprint"]
-                    and os.path.exists(os.path.join(built["RESULTS_FOLDER"], "res.max"))):
-                run.update(status="completed", message="Reused an identical earlier run.",
-                           seconds=before.get("seconds"))
-                feedback.pushInfo("Reused: an identical deck already ran to completion.")
-                E.save_manifest(path, manifest)
-                continue
-
-            started = time.time()
-            result = run_model(binary, built["PAR_FILE"], sim_time, resroot="res",
-                               results_dir=built["RESULTS_FOLDER"], threads=threads,
-                               feedback=steps)
-            outcome = result.outcome
-            run["seconds"] = round(time.time() - started, 1)
-            for warning in outcome.warnings:
-                feedback.pushWarning(warning)
-            if outcome.status == "cancelled":
-                run.update(status="cancelled", message=outcome.message)
-                cancelled = True
-                E.save_manifest(path, manifest)
-                break
-            run["status"] = "completed" if outcome.ok else outcome.status
-            run["message"] = outcome.message
-            if outcome.ok:
-                durations.append(run["seconds"])
-                feedback.pushInfo("%s (%.0f s)" % (outcome.message, run["seconds"]))
-                remaining = len(runs) - i - 1
-                if remaining:
-                    eta = sum(durations) / len(durations) * remaining
-                    feedback.pushInfo("About %s left for the remaining %d run(s)."
-                                      % (self._duration(eta), remaining))
-            else:
-                feedback.reportError("%s %s" % (outcome.message, outcome.detail).strip())
-                feedback.pushWarning("This scenario is left out of the emulator.")
-            E.save_manifest(path, manifest)
+        cancelled = ensemble.run_all(
+            self, parameters, context, feedback, steps, folder, runs,
+            lambda: E.save_manifest(path, manifest), binary, sim_time, threads,
+            lambda run: {self.INFLOW_PEAK: run["inflow"], self.RAIN_PEAK: run["rain"]},
+            self._describe)
 
         done = sum(1 for r in runs if r["status"] == "completed")
         out = {self.EMULATOR: folder, "MANIFEST": path, "RUNS_COMPLETED": done,
@@ -272,24 +223,6 @@ class TrainEmulatorAlgorithm(BuildModelAlgorithm):
 
     # -- pieces ----------------------------------------------------------
     @staticmethod
-    def _previous_runs(path):
-        """Completed runs recorded in an earlier manifest, by label."""
-        if not os.path.exists(path):
-            return {}
-        try:
-            runs = E.load_manifest(path).get("runs", [])
-        except (E.EmulatorError, ValueError, KeyError, OSError):
-            return {}
-        out = {}
-        for r in runs:
-            record = r if r.get("status") == "completed" else r.get("previous")
-            if record and record.get("status") == "completed" and record.get("fingerprint"):
-                out[r["label"]] = {"status": "completed",
-                                   "fingerprint": record["fingerprint"],
-                                   "seconds": record.get("seconds")}
-        return out
-
-    @staticmethod
     def _describe(run):
         parts = []
         if run["inflow"] is not None:
@@ -297,11 +230,3 @@ class TrainEmulatorAlgorithm(BuildModelAlgorithm):
         if run["rain"] is not None:
             parts.append("rainfall %g mm/hr" % run["rain"])
         return ", ".join(parts)
-
-    @staticmethod
-    def _duration(seconds):
-        if seconds < 90:
-            return "%.0f s" % seconds
-        if seconds < 5400:
-            return "%.0f min" % (seconds / 60.0)
-        return "%.1f h" % (seconds / 3600.0)

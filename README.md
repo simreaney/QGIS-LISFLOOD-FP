@@ -29,6 +29,8 @@ Step 4 does the whole build of LISFLOOD-FP for you and registers the result. The
 | Algorithm | Purpose |
 |---|---|
 | `lisfloodfp:buildmodel` | QGIS layers → a complete, runnable deck. No executable needed. |
+| `lisfloodfp:downloadgem15` | Google's GEM-15 15 m terrain model for an area, gaps filled, ready as the DEM. |
+| `lisfloodfp:downloadrainfall` | Hourly rainfall for the model area from the GEM 15 km weather model, forecast or past. |
 | `lisfloodfp:runmodel` | Run an existing `.par`, with progress and cancellation. |
 | `lisfloodfp:simulate` | Build and run in one step. |
 | `lisfloodfp:loadresults` | Load output grids as styled layers. |
@@ -37,6 +39,8 @@ Step 4 does the whole build of LISFLOOD-FP for you and registers the result. The
 | `lisfloodfp:fitemulator` | Refit an emulator with another method, and compare methods. No model runs. |
 | `lisfloodfp:predictemulator` | Predict a maximum-depth map for any inflow and/or rainfall, in a second. |
 | `lisfloodfp:exportforecast` | Export a rainfall emulator as a surface-water flood forecast web page, fed live by Open-Meteo. |
+| `lisfloodfp:sensitivity` | Run the model over a range of roughness and/or inflow; with an observed flood extent, rank the runs to calibrate. |
+| `lisfloodfp:performance` | Score a modelled maximum depth against an observed flood extent: accuracy, precision and bias statistics, and an agreement map. |
 
 They also work headlessly:
 
@@ -92,6 +96,66 @@ is snapped to that segment's nearest vertex and both halves are written together
 **Channel discharge really is m³/s** and is passed through unchanged — the per-metre
 conversion applies only to `.bci` boundaries. A time series used by both a channel and a
 `.bci` boundary is rejected rather than silently given the wrong units for one of them.
+
+## Terrain from GEM-15
+
+The Model tab's **Download GEM-15 terrain** button, or `lisfloodfp:downloadgem15`,
+fetches [GEM-15](https://developers.google.com/earth-engine/datasets/catalog/projects_climate-and-sustainability_assets_gem-15_v1),
+Google's near-global 15 m elevation model, made from sub-metre stereo satellite imagery.
+In the panel, the area is the extent if one is set, otherwise the map view, and the
+result becomes the DEM.
+
+- **Terrain or surface.** The default is the bare-earth terrain model (DTM), which is
+  what a flood model needs. The surface model (DSM) keeps buildings and trees.
+- **Only what is needed.** GEM-15 is stored as one-degree Cloud-Optimized GeoTIFFs in a
+  public Google Cloud bucket, so only the part under the area is read, and a few square
+  kilometres take seconds. No account or key is needed.
+- **Mosaicked and reprojected.** An area across a tile edge gets every tile it touches.
+  The output is in the area's CRS, or its UTM zone if that is not in metres, at 15 m or
+  any cell size you choose.
+- **Gaps filled.** GEM-15 has no data over water, snow and ice, and where its stereo
+  matching failed. The model treats a no-data cell as a wall, so gaps are filled by
+  interpolation, and an optional gaps layer shows where. A river filled this way has no
+  channel; give it one with the channel network. Large filled gaps are smooth guesses,
+  and the tool warns when more than a fifth of the area was filled.
+
+**Caveats.**
+
+- Google marks GEM-15 *experimental*.
+- Heights are metres above the EGM96 geoid, which can differ from a national datum.
+  Google reports regional offsets of several metres against lidar, so check against
+  local levels before using fixed water levels.
+- The DTM is weaker under dense forest.
+- Coverage is 60°S to 84°N, except Russia, China, Mongolia, Greenland and Antarctica.
+
+GEM-15 © Google, CC BY 4.0. Batchu et al. (2026), [doi:10.31223/X55N75](https://doi.org/10.31223/X55N75).
+
+## Rainfall from GEM
+
+Not to be confused with GEM-15: this GEM is Canada's weather model. The Model tab's **Download rainfall** button, or `lisfloodfp:downloadrainfall`, fetches
+hourly rainfall for the model area from GEM. GEM is the Global Environmental Multiscale
+model of Environment and Climate Change Canada, and it covers the world at 15 km. The
+data come through [Open-Meteo](https://open-meteo.com), which needs no account or key.
+The regional 10 km GEM and the 2.5 km HRDPS (over North America and Canada) are offered
+too.
+
+- **Forecast or past event.** *From now* downloads the forecast, up to 10 days ahead.
+  An earlier start re-runs an event with the rain GEM forecast for it, from
+  Open-Meteo's archive of past forecasts. Times are UTC.
+- **One rate for the area.** The model's `rainfall` input is uniform across the domain.
+  The GEM cells over the DEM (or the extent, if set) are averaged, each weighted by how
+  much of the area it covers. At 15 km a GEM cell is larger than most flood model
+  domains, so this usually means a single cell. Rain that varies across the domain
+  would need the model's NetCDF `dynamicrainfile` and a LISFLOOD-FP built with NetCDF.
+- **Read exactly.** The model interpolates linearly between rows and holds the last
+  value, so each hour is written as a step, and the series ends at 0 so the rain stops
+  with the data. The panel fills the rainfall table and sets the simulation time to
+  the hours downloaded.
+
+In Processing, the algorithm writes a CSV of time (s) and mm/hr. Give it to `buildmodel`
+or `simulate` as the *rainfall file*, which is used when the rainfall table is empty.
+
+Rainfall data: Open-Meteo.com (CC BY 4.0), from ECCC's GEM model.
 
 ## Infiltration
 
@@ -223,6 +287,106 @@ rate, depths are scaled down to nothing at 0 mm/hr.
 Rainfall forecasts are from Open-Meteo.com (CC BY 4.0), which is free for non-commercial
 use. Basemaps are from OpenStreetMap, OpenTopoMap and Esri.
 
+## Sensitivity testing and calibration
+
+The **Calibration** tab of the panel (or `lisfloodfp:sensitivity`) runs the model for
+every combination of a set of roughness values and a set of inflows. It shows how much
+the flood depends on each one. Give it an observed maximum flood extent, and it also
+scores every run against it and ranks them: the best-scoring parameters are the
+calibrated ones.
+
+**Roughness** is given in one of two ways:
+
+- **Floodplain Manning's n**, which replaces the uniform value on the Model tab.
+  Channel n is unchanged. Use this when the model has a single floodplain roughness.
+- **A multiplier of all roughness**: the Manning's n grid, the uniform value that fills
+  its gaps, and channel n. This keeps a roughness map's pattern while changing its
+  level. Use this when the model has a Manning's n grid; giving Manning's n values
+  with a grid is refused, because the grid would override them. Log spacing (0.5 to
+  2, say) treats halving and doubling alike.
+
+The same multiplier is available for single runs as the advanced *multiply all
+roughness* parameter of `buildmodel`. Roughness typed into the additional keywords is
+not changed.
+
+**Inflow** works as it does for the emulator: each value sets the combined peak of the
+discharge boundaries, keeping their locations and hydrograph shapes.
+
+**What comes out.** A cell counts as flooded when its maximum depth reaches the flood
+depth threshold (default 0.1 m). For each run:
+
+- the flooded area, and the mean and greatest maximum depth over the flooded cells.
+
+Across the runs:
+
+- **Fraction of runs flooded**: cells near 0 or 1 are certain either way; cells in
+  between depend on the parameters.
+- **Range of maximum depth**: how much each cell's maximum depth changes over the runs.
+- **Relative sensitivity** of the flooded area to each parameter: the percentage change
+  in area per percentage change in the parameter, from its lowest value to its highest.
+  With both parameters varied, each is averaged over the other's values.
+
+**Calibration.** With an observed extent, every run is scored with the statistics
+below and gets its own agreement map. The runs are then ranked by the critical success
+index (or Cohen's kappa). The panel loads the best run's maximum depth and agreement
+map when the test finishes.
+
+*Reuse completed runs* skips any run whose deck is identical to one that already
+completed in the folder. A cancelled test resumes where it stopped. Running again with
+a new observed extent, evaluation area or threshold rescores the runs without running
+the model again.
+
+**On disk.** The test folder holds:
+
+- `sensitivity.json`: the design, each run's status, summary and scores, and the
+  sensitivities;
+- `results.csv`: one row per run, with every statistic;
+- `flood_frequency.tif` and `depth_range.tif`: the two maps across the runs;
+- `agreement/`: one agreement map per run, when scored;
+- `runs/`: one deck per scenario, with its results.
+
+## Performance statistics
+
+*Performance of one result* on the Calibration tab (or `lisfloodfp:performance`)
+compares any maximum depth grid with an observed maximum flood extent. The grid can be
+a run's *Maximum depth* layer or an emulator prediction. The extent is a polygon layer,
+such as an outline mapped from aerial or satellite images or from wrack marks.
+
+A cell is modelled as flooded when its depth reaches the threshold. It is observed as
+flooded when its centre lies inside the outline. Every cell evaluated is then one of:
+
+| | Observed flooded | Observed dry |
+|---|---|---|
+| **Modelled flooded** | A, hit | B, false alarm (over-prediction) |
+| **Modelled dry** | C, miss (under-prediction) | D, correct negative |
+
+| Group | Statistic | Formula | Meaning |
+|---|---|---|---|
+| Accuracy | Critical success index (CSI) | A / (A + B + C) | The usual calibration measure: 1 is a perfect match, 0 no overlap. Ignores D, so a large dry domain does not flatter it. |
+| | Hit rate (recall, producer's accuracy) | A / (A + C) | Share of the observed flood the model reproduces. |
+| | F1 score | 2A / (2A + B + C) | Ranks runs exactly as CSI does. |
+| | Overall accuracy | (A + D) / N | Rises with the amount of dry land in the domain. |
+| | Cohen's kappa | | Agreement beyond chance. Also depends on D. |
+| Precision | Precision (user's accuracy) | A / (A + B) | Share of the modelled flood that was observed. |
+| | False alarm ratio | B / (A + B) | Share of the modelled flood that was not observed. |
+| Bias | Error bias | B / C | Above 1, the model tends to over-predict; below 1, to under-predict. |
+| | Modelled / observed area | (A + B) / (A + C) | Above 1, the model floods more area than was observed. |
+
+An **agreement map** shows where the hits, false alarms and misses are. Statistics a
+comparison cannot define are shown as "-": error bias with no misses, for example.
+
+**Which cells are counted.** The comparison is made on the depth grid's own cells.
+When the grid is a model result in a deck's `results` folder, cells that are nodata in
+the deck's DEM are left out, because the model treats them as walls. An optional
+**evaluation area** limits the comparison further. Use it for the area an image
+actually covered, or to leave out the permanent river channel, which both the model
+and the outline always flood and which would otherwise inflate every score. A warning
+is given when much of the outline falls outside the cells evaluated.
+
+**The threshold matters.** Very shallow water at the edge of a modelled flood is
+rarely visible in an image. With a threshold of 0.01 m, a rainfall-driven model can
+show a thin film over most of the domain. The default of 0.1 m is a reasonable start.
+
 ## Not supported
 
 **GPU solvers.** `cuda`, `fv2`, `acc_nugrid`, `mwdg2` and `hwfv1` need a CUDA build.
@@ -244,4 +408,5 @@ the infiltration grid; see [Infiltration](#infiltration).
 This plugin does not distribute the source code or the binaries for LISFLOOD-FP. The repo on Zenodo uses a GNU General Public License v2.0 only.  
 References:
 LISFLOOD-FP developers. (2024). LISFLOOD-FP v8.2 hydrodynamic model (Version 8.2) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.13121102.  
-Bates, P. D., & de Roo, A. P. J. (2000). A simple raster-based model for flood inundation simulation. Journal of Hydrology, 236(1-2), 54-77
+Bates, P. D., & de Roo, A. P. J. (2000). A simple raster-based model for flood inundation simulation. Journal of Hydrology, 236(1-2), 54-77  
+Wing, O. E. J., Bates, P. D., Sampson, C. C., Smith, A. M., Johnson, K. A., & Erickson, T. A. (2017). Validation of a 30 m resolution flood hazard model of the conterminous United States. Water Resources Research, 53(9), 7968-7986

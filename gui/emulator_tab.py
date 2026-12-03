@@ -9,16 +9,15 @@ inflow and rainfall to train on.
 import os
 
 from qgis.core import (Qgis, QgsApplication, QgsCoordinateReferenceSystem,
-                       QgsProcessingAlgRunnerTask, QgsProcessingContext,
-                       QgsProcessingFeedback, QgsProject, QgsRasterLayer)
+                       QgsProcessingAlgRunnerTask, QgsProcessingContext, QgsProject,
+                       QgsRasterLayer)
 from qgis.gui import QgsFileWidget
-from qgis.PyQt.QtCore import QCoreApplication, Qt, QUrl, pyqtSignal
+from qgis.PyQt.QtCore import QCoreApplication, Qt, QUrl
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox,
                                  QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                  QLineEdit, QPlainTextEdit, QProgressBar, QPushButton,
-                                 QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                                 QWidget)
+                                 QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..algs.alg_emulator_train import VARIABLE_CHOICES, VARIABLE_LABELS
 from ..core import emulator as E
@@ -28,83 +27,9 @@ from ..gis import settings
 from ..gis.forecast_page import DEFAULT_FOLDER as PAGE_FOLDER
 from ..gis.loader import ONSET_RAMP, UNCERTAINTY_RAMP, load_raster, style_ramp
 from ..qt_compat import enum_value, monospace_font
+from .widgets import RangeRow, TaskFeedback
 
 GROUP = "LISFLOOD-FP emulator"
-
-
-class _TaskFeedback(QgsProcessingFeedback):
-    """Forwards a background algorithm's log to the panel. Connect queued."""
-
-    logged = pyqtSignal(str, int)              # message, level (0 info/1 warn/2 error)
-
-    def pushInfo(self, info):
-        super(_TaskFeedback, self).pushInfo(info)
-        self.logged.emit(info, 0)
-
-    def pushWarning(self, warning):
-        super(_TaskFeedback, self).pushWarning(warning)
-        self.logged.emit(warning, 1)
-
-    def reportError(self, error, fatalError=False):
-        super(_TaskFeedback, self).reportError(error, fatalError)
-        self.logged.emit(error, 2)
-
-
-class _RangeRow(QWidget):
-    """min, max, number of runs and spacing for one variable, plus the values."""
-
-    changed = pyqtSignal()
-
-    def __init__(self, unit, lo, hi, n, tr):
-        super(_RangeRow, self).__init__()
-        self.unit = unit
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        row = QHBoxLayout()
-        self.lo = self._spin(lo)
-        self.hi = self._spin(hi)
-        self.n = QSpinBox()
-        self.n.setRange(2, 100)
-        self.n.setValue(n)
-        self.n.setToolTip(tr("Number of model runs for this variable"))
-        self.spacing = QComboBox()
-        self.spacing.addItems([tr("even"), tr("log")])
-        self.spacing.setToolTip(tr(
-            "Log spacing puts more runs at low values, where flood extent changes "
-            "fastest. From 0 it doubles: 0, max/8, max/4, max/2, max."))
-        for w in (self.lo, QLabel(tr("to")), self.hi, QLabel(unit + ","),
-                  self.n, QLabel(tr("runs,")), self.spacing):
-            row.addWidget(w)
-        row.addStretch()
-        layout.addLayout(row)
-        self.values = QLineEdit()
-        self.values.setToolTip(tr("The values to run, comma-separated. Edit freely."))
-        layout.addWidget(self.values)
-        for w in (self.lo, self.hi):
-            w.valueChanged.connect(self._generate)
-        self.n.valueChanged.connect(self._generate)
-        self.spacing.currentIndexChanged.connect(self._generate)
-        self.values.textChanged.connect(self.changed.emit)
-        self._generate()
-
-    @staticmethod
-    def _spin(value):
-        w = QDoubleSpinBox()
-        w.setRange(0.0, 1e6)
-        w.setDecimals(2)
-        w.setValue(value)
-        return w
-
-    def _generate(self):
-        try:
-            values = E.design_values(self.lo.value(), self.hi.value(), self.n.value(),
-                                     "log" if self.spacing.currentIndex() else "even")
-        except E.EmulatorError:
-            return
-        self.values.setText(", ".join("%g" % v for v in values))
-
-    def parsed(self):
-        return E.parse_values(self.values.text())
 
 
 class EmulatorTab(QWidget):
@@ -130,9 +55,9 @@ class EmulatorTab(QWidget):
         self.variables.addItems([self.tr(label) for label in VARIABLE_LABELS])
         self.variables.currentIndexChanged.connect(self._variables_changed)
         form.addRow(self.tr("Vary"), self.variables)
-        self.inflow = _RangeRow("m³/s", 25.0, 300.0, 10, self.tr)
+        self.inflow = RangeRow("m³/s", 25.0, 300.0, 10, self.tr)
         form.addRow(self.tr("Inflow"), self.inflow)
-        self.rain = _RangeRow("mm/hr", 0.0, 50.0, 5, self.tr)
+        self.rain = RangeRow("mm/hr", 0.0, 50.0, 5, self.tr)
         form.addRow(self.tr("Rainfall"), self.rain)
         for row in (self.inflow, self.rain):
             row.changed.connect(self._count_runs)
@@ -441,7 +366,7 @@ class EmulatorTab(QWidget):
             return
         context = QgsProcessingContext()
         context.setProject(QgsProject.instance())
-        feedback = _TaskFeedback()
+        feedback = TaskFeedback()
         queued = enum_value(Qt, "ConnectionType.QueuedConnection", "QueuedConnection")
         feedback.logged.connect(self._append, queued)
         feedback.progressChanged.connect(

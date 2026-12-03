@@ -107,11 +107,12 @@ def spec_from_layer(layer, cellsize=None, extent=None):
 
 
 def write_grid(layer, spec, crs, out_path, resample="bilinear",
-               fill_nodata=None, decimal_precision=3, band=1):
+               fill_nodata=None, decimal_precision=3, band=1, scale=None):
     """Warp `layer` onto `spec` and write it as an ESRI ASCII grid.
 
     `fill_nodata`, when given, replaces nodata cells with a constant -- needed for
     Manning's n, where the model would otherwise use -9999 as a roughness coefficient.
+    `scale`, when given, multiplies every value that is not nodata, after the fill.
     Returns the output path.
     """
     src = gdal.Open(layer.source() if hasattr(layer, "source") else str(layer))
@@ -146,16 +147,19 @@ def write_grid(layer, spec, crs, out_path, resample="bilinear",
             "Warped raster is %dx%d but the model grid is %dx%d."
             % (mem.RasterXSize, mem.RasterYSize, spec.ncols, spec.nrows))
 
-    if fill_nodata is not None:
+    if fill_nodata is not None or scale is not None:
         arr = mem.GetRasterBand(1).ReadAsArray()
         nd = mem.GetRasterBand(1).GetNoDataValue()
         if arr is not None:
             import numpy as np
             mask = np.isnan(arr) if nd is None else (arr == nd)
-            if mask.any():
-                arr = arr.copy()
+            arr = arr.copy()
+            if fill_nodata is not None and mask.any():
                 arr[mask] = float(fill_nodata)
-                mem.GetRasterBand(1).WriteArray(arr)
+                mask = np.zeros_like(mask)
+            if scale is not None:
+                arr[~mask] = arr[~mask] * float(scale)
+            mem.GetRasterBand(1).WriteArray(arr)
 
     gdal.Translate(out_path, mem, format="AAIGrid",
                    creationOptions=["DECIMAL_PRECISION=%d" % int(decimal_precision)],

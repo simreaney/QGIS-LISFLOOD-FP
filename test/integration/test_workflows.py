@@ -409,6 +409,114 @@ def test_emulator_two_variables():
     print("  forecast page: 2-D emulator with the inflow held at 20 m3/s OK")
 
 
+def test_gem15_terrain_builds_a_model():
+    """Google's GEM-15 DTM across a tile edge, gaps filled, used as the model's DEM."""
+    import processing
+    import numpy as np
+    from osgeo import gdal
+    work = tempfile.mkdtemp(prefix="lf_it_gem15_")
+    tif = os.path.join(work, "gem15.tif")
+    # 2 km square across 2 W, the edge between two GEM-15 tiles
+    area = "399000,401000,299000,301000 [EPSG:27700]"
+    try:
+        res = processing.run("lisfloodfp:downloadgem15", {"EXTENT": area, "OUTPUT": tif})
+    except Exception as exc:
+        if "could not be reached" in str(exc) or "could not be read" in str(exc):
+            print("  GEM-15: skipped, no network (%s)" % exc)
+            return
+        raise
+    check(res["TILES"] == "wm3s52, wm2s52", "both tiles either side of 2 W: %r" % res)
+    check(res["OUTPUT_CRS"] == "EPSG:27700", res)
+    ds = gdal.Open(tif)
+    band = ds.GetRasterBand(1)
+    dem = band.ReadAsArray()
+    check(ds.GetGeoTransform()[1] == 15.0 and ds.RasterXSize == 134 and ds.RasterYSize == 134,
+          "15 m cells over the 2 km area, aligned outwards: %r %dx%d"
+          % (ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize))
+    check(not (dem == band.GetNoDataValue()).any() and np.isfinite(dem).all(),
+          "no holes left in the DEM")
+    check(100 < dem.min() and dem.max() < 200, "Midlands heights: %.1f-%.1f"
+          % (dem.min(), dem.max()))
+    check(ds.RasterCount == 1 and "Google" in (ds.GetMetadataItem("ATTRIBUTION") or ""))
+    ds = None
+
+    # an area where GEM-15 has a gap: filled, and the gaps layer says where
+    gaps = os.path.join(work, "gaps.tif")
+    res2 = processing.run("lisfloodfp:downloadgem15", {
+        "EXTENT": "401500,403500,299000,301000 [EPSG:27700]",
+        "OUTPUT": os.path.join(work, "gap.tif"), "GAPS": gaps})
+    ds = gdal.Open(res2["OUTPUT"])
+    filled = ds.GetRasterBand(1).ReadAsArray()
+    mask_ds = gdal.Open(gaps)
+    mask = mask_ds.GetRasterBand(1).ReadAsArray()
+    check(abs(100.0 * mask.mean() - res2["GAP_PERCENT"]) < 1e-6, "the gaps layer matches")
+    check(res2["GAP_PERCENT"] > 0, "this window is partly a gap in GEM-15 v1")
+    check(not (filled == -9999).any() and np.isfinite(filled).all(), "gaps filled")
+    ds = mask_ds = None
+
+    # the surface model has five bands; only the surface itself is kept
+    res3 = processing.run("lisfloodfp:downloadgem15", {
+        "EXTENT": "400000,400600,300000,300600 [EPSG:27700]", "PRODUCT": 1,
+        "OUTPUT": os.path.join(work, "dsm.tif")})
+    ds = gdal.Open(res3["OUTPUT"])
+    check(ds.RasterCount == 1, "DSM written as one band, got %d" % ds.RasterCount)
+    ds = None
+
+    dem_layer = QgsRasterLayer(tif, "gem15")
+    QgsProject.instance().addMapLayer(dem_layer, False)
+    deck = os.path.join(work, "deck")
+    built = processing.run("lisfloodfp:buildmodel", {
+        "DEM": dem_layer, "CELLSIZE": 30.0, "MANNING_VALUE": 0.035, "AUTO_OUTFLOW": True,
+        "SIM_TIME": 600, "OUTPUT": deck})
+    check(os.path.exists(built["PAR_FILE"]), "deck from the GEM-15 DEM")
+    print("  GEM-15: 2 km across a tile edge, %.1f%% gaps elsewhere filled, DSM one band, "
+          "deck built OK" % res2["GAP_PERCENT"])
+
+
+def test_gem_rainfall_drives_the_model():
+    """GEM rainfall for the model area, downloaded and written into a deck."""
+    import processing
+    from qgis.PyQt.QtCore import QDate, QDateTime, QTime, Qt
+    from lisflood_fp.core import bc as BC
+    work = tempfile.mkdtemp(prefix="lf_it_gem_")
+    dem = _valley(work, n=20)
+    ext = dem.extent()
+    area = "%f,%f,%f,%f [EPSG:27700]" % (ext.xMinimum(), ext.xMaximum(),
+                                         ext.yMinimum(), ext.yMaximum())
+    csv = os.path.join(work, "gem.csv")
+    utc = getattr(Qt, "UTC", None) or Qt.TimeSpec.UTC
+    try:
+        res = processing.run("lisfloodfp:downloadrainfall", {
+            "EXTENT": area, "START": QDateTime(QDate(2024, 1, 2), QTime(0, 0), utc),
+            "HOURS": 24, "OUTPUT": csv})
+    except Exception as exc:
+        if "reach Open-Meteo" in str(exc):
+            print("  GEM rainfall: skipped, no network (%s)" % exc)
+            return
+        raise
+    check(res["START_UTC"] == "2024-01-02 00:00 UTC", res)
+    check(res["HOURS_DOWNLOADED"] == 24 and res["SIM_TIME"] == 86400 and res["CELLS"] >= 1, res)
+    series = BC.read_rain_file(csv)
+    check(series.values[-1] == 0 and series.times[-1] == 86400,
+          "the rain stops at the end of the download: %r" % (series.times[-3:],))
+    check(abs(max(series.values) - res["PEAK_MM_HR"]) < 1e-6, res)
+
+    deck = os.path.join(work, "deck")
+    processing.run("lisfloodfp:buildmodel", {
+        "DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"), "MANNING_VALUE": 0.03,
+        "AUTO_OUTFLOW": True, "SIM_TIME": res["SIM_TIME"], "RAIN_FILE": csv, "OUTPUT": deck})
+    written = BC.read_timeseries(os.path.join(deck, "rain.txt"))
+    check(written.times == series.times and written.values == series.values,
+          "the deck's rainfall is the download")
+
+    now = processing.run("lisfloodfp:downloadrainfall", {
+        "EXTENT": area, "HOURS": 6, "OUTPUT": os.path.join(work, "now.csv")})
+    check(now["HOURS_DOWNLOADED"] == 6, now)
+    print("  GEM rainfall: 2 Jan 2024 %.1f mm (peak %.1f mm/hr) over %d cell(s) into the "
+          "deck; next 6 h %.1f mm OK" % (res["TOTAL_MM"], res["PEAK_MM_HR"], res["CELLS"],
+                                         now["TOTAL_MM"]))
+
+
 def _page_data(folder):
     import json
     with open(os.path.join(folder, "flood-data.js")) as fh:
@@ -488,6 +596,176 @@ def test_emulator_rainfall_without_a_profile_is_constant():
     print("  emulator: rainfall-only training with a constant rate OK")
 
 
+def test_roughness_multiplier_scales_every_roughness():
+    """The grid, the uniform value that fills its gaps, and fpfric are all scaled."""
+    import processing
+    import numpy as np
+    from osgeo import gdal
+    work = tempfile.mkdtemp(prefix="lf_it_rough_")
+    n, cs, x0, y0 = 10, 10.0, 400000.0, 300000.0
+    dem = _dem(work, n, n, cs, x0, y0, lambda xx, yy: 10.0 + xx * 0.0)
+    manning = _dem(work, n, n, cs, x0, y0,
+                   lambda xx, yy: np.where(xx < 5, 0.04, -9999.0), name="manning")
+    deck = os.path.join(work, "deck")
+    processing.run("lisfloodfp:buildmodel", {
+        "DEM": dem, "MANNING": manning, "MANNING_VALUE": 0.05, "ROUGHNESS_SCALE": 2.0,
+        "SIM_TIME": 60, "OUTPUT": deck})
+    from lisflood_fp.core.par import ParFile
+    fpfric = ParFile.parse(os.path.join(deck, "model.par")).get("fpfric")
+    check(fpfric == "0.1", "fpfric should be 0.05 x 2, got %r" % fpfric)
+    grid = gdal.Open(os.path.join(deck, "manning.asc")).ReadAsArray()
+    check(np.allclose(grid[:, :5], 0.08) and np.allclose(grid[:, 5:], 0.1),
+          "expected 0.04 x 2 and the filled 0.05 x 2, got %r" % np.unique(grid))
+    print("  roughness multiplier: grid, fill and fpfric scaled OK")
+
+
+def _outline(path, threshold, name="observed"):
+    """Polygons around every cell of a depth grid at or above `threshold`."""
+    from osgeo import gdal, ogr
+    ds = gdal.Open(path)
+    wet = (ds.GetRasterBand(1).ReadAsArray() >= threshold).astype("uint8")
+    mem = gdal.GetDriverByName("MEM").Create("", ds.RasterXSize, ds.RasterYSize, 1,
+                                             gdal.GDT_Byte)
+    mem.SetGeoTransform(ds.GetGeoTransform())
+    mem.GetRasterBand(1).WriteArray(wet)
+    from lisflood_fp.gis.observed import memory_driver
+    store = memory_driver().CreateDataSource("outline")
+    polys = store.CreateLayer("outline", None, ogr.wkbPolygon)
+    polys.CreateField(ogr.FieldDefn("v", ogr.OFTInteger))
+    gdal.Polygonize(mem.GetRasterBand(1), mem.GetRasterBand(1), polys, 0)
+    layer = QgsVectorLayer("Polygon?crs=EPSG:27700", name, "memory")
+    for f in polys:
+        feature = QgsFeature()
+        feature.setGeometry(QgsGeometry.fromWkt(f.GetGeometryRef().ExportToWkt()))
+        layer.dataProvider().addFeature(feature)
+    check(layer.featureCount() > 0, "the outline is empty")
+    QgsProject.instance().addMapLayer(layer, False)
+    return layer, int(wet.sum())
+
+
+def test_sensitivity_and_calibration():
+    """A roughness x inflow test; then an outline from one run calibrates back to it."""
+    import csv
+    import processing
+    from osgeo import gdal
+    from lisflood_fp.core import sensitivity as S
+    work = tempfile.mkdtemp(prefix="lf_it_sens_")
+    n, cs, x0, y0 = 40, 10.0, 400000.0, 300000.0
+    dem = _valley(work, n, cs, x0, y0)
+    folder = os.path.join(work, "sensitivity")
+    edges = ["E", str(y0 + 15 * cs), str(y0 + 25 * cs), "QFIX", "1",
+             "W", str(y0), str(y0 + n * cs), "FREE", ""]
+    base = {"DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+            "MANNING_VALUE": 0.05, "EDGE_BOUNDARIES": edges, "SIM_TIME": 1200,
+            "SOLVER": 0, "VARY": 2, "ROUGHNESS_MODE": 0,
+            "ROUGHNESS_VALUES": "0.02, 0.1", "INFLOW_VALUES": "5, 20",
+            "THRESHOLD": 0.05, "FOLDER": folder}
+    out = processing.run("lisfloodfp:sensitivity", dict(base))
+    check(out["RUNS_COMPLETED"] == 4, "expected 4 runs, got %r" % out)
+    check(out["BEST"] is None, "nothing to calibrate against yet")
+    from qgis.core import QgsApplication
+    alg = QgsApplication.processingRegistry().algorithmById("lisfloodfp:sensitivity")
+    names = [p.name() for p in alg.parameterDefinitions()]
+    for hidden in ("OUTPUT", "OUTPUTS", "SAVEINT", "INFLOW_PEAK", "ROUGHNESS_SCALE"):
+        check(hidden not in names, "%s is set by the loop, not the user" % hidden)
+    check("MANNING_VALUE" in names and "RAIN_PEAK" in names, names)
+    for key in ("FREQUENCY", "SPREAD", "TABLE"):
+        check(out[key] and os.path.exists(out[key]), "%s missing: %r" % (key, out))
+    from lisflood_fp.core.par import ParFile
+    fpfric = ParFile.parse(os.path.join(folder, "runs", "n0.1_q20", "model.par")).get(
+        "fpfric")
+    check(fpfric == "0.1", "the roughness value should set fpfric, got %r" % fpfric)
+    bci = open(os.path.join(folder, "runs", "n0.1_q20", "bc.bci")).read()
+    check("QFIX\t0.2\n" in bci, "20 m3/s over 10 cells is 0.2 m2/s:\n%s" % bci)
+
+    manifest = S.load_manifest(os.path.join(folder, "sensitivity.json"))
+    area = dict((r["label"], r["summary"]["flooded_ha"]) for r in manifest["runs"])
+    check(area["n0.02_q20"] > area["n0.02_q5"], "more inflow should flood more: %r" % area)
+    check(manifest["effects"]["flooded_ha"]["inflow"]["relative"] > 0, manifest["effects"])
+    freq = gdal.Open(out["FREQUENCY"]).ReadAsArray()
+    check(freq.max() == 1.0 and 0 < freq[freq > 0].min() < 1.0,
+          "some cells flood in every run and some in only a few")
+    print("  sensitivity: 2 x 2 roughness x inflow, areas and maps OK")
+    print("\n".join("    " + line for line in out["REPORT"].splitlines()))
+
+    # an outline traced from one run must calibrate back to that run, reusing all four
+    target = os.path.join(folder, "runs", "n0.1_q20", "results", "res.max")
+    observed, cells = _outline(target, 0.05)
+    scored = dict(base, OBSERVED=observed)
+    out = processing.run("lisfloodfp:sensitivity", scored)
+    manifest = S.load_manifest(os.path.join(folder, "sensitivity.json"))
+    reused = [r["label"] for r in manifest["runs"] if r["message"].startswith("Reused")]
+    check(len(reused) == 4, "rescoring should not rerun the model: %r" % reused)
+    runs = dict((r["label"], r) for r in manifest["runs"])
+    check(runs["n0.1_q20"]["scores"]["csi"] == 1.0 and
+          runs["n0.1_q20"]["scores"]["hits"] == cells, runs["n0.1_q20"]["scores"])
+    check(out["BEST_SCORE"] == 1.0 and out["BEST_INFLOW"] == 20.0, out)
+    check(runs["n0.02_q5"]["scores"]["csi"] < 1.0, "a different run cannot match exactly")
+    agreement = os.path.join(folder, runs["n0.02_q5"]["agreement"])
+    codes = gdal.Open(agreement).ReadAsArray()
+    check(set(codes.ravel().tolist()) <= {1, 2, 3, 4} and (codes == 4).any(),
+          "the low-inflow run should miss some of the observed flood")
+    rows = list(csv.DictReader(open(out["TABLE"])))
+    check(len(rows) == 4 and float([r for r in rows if r["rank"] == "1"][0]["csi"]) == 1.0,
+          rows)
+    print("  calibration: outline from n = 0.1, 20 m3/s ranks it first, CSI 1 OK")
+
+    # a Manning's grid cannot be varied by a single floodplain n
+    try:
+        processing.run("lisfloodfp:sensitivity", dict(base, MANNING=dem,
+                                                      FOLDER=os.path.join(work, "x")))
+        check(False, "Manning's n values with a Manning's grid must be refused")
+    except Exception as exc:
+        check("multipliers" in str(exc), str(exc))
+
+    # the comparison on its own agrees, and finds the deck's DEM by itself
+    res = processing.run("lisfloodfp:performance", {
+        "DEPTH": os.path.join(folder, "runs", "n0.02_q5", "results", "res.max"),
+        "OBSERVED": observed, "THRESHOLD": 0.05,
+        "OUTPUT_MAP": os.path.join(work, "agreement.tif"),
+        "OUTPUT_CSV": os.path.join(work, "stats.csv")})
+    check(abs(res["CSI"] - runs["n0.02_q5"]["scores"]["csi"]) < 1e-9,
+          "%r vs %r" % (res["CSI"], runs["n0.02_q5"]["scores"]))
+    check(os.path.exists(res["OUTPUT_MAP"]) and os.path.exists(res["OUTPUT_CSV"]), res)
+    print("  performance: the same run scored on its own agrees OK")
+
+
+def test_performance_statistics_by_hand():
+    """Known depth grid and outline: every count, and so every statistic, by hand."""
+    import processing
+    import numpy as np
+    from osgeo import gdal
+    work = tempfile.mkdtemp(prefix="lf_it_perf_")
+    n, cs, x0, y0 = 10, 10.0, 400000.0, 300000.0
+    # flooded (0.5 m) in columns 0-3, shallow (0.05 m) in column 4, dry beyond
+    depth = _dem(work, n, n, cs, x0, y0,
+                 lambda xx, yy: np.where(xx < 4, 0.5, np.where(xx == 4, 0.05, 0.0)),
+                 name="depth")
+    # observed: columns 2-5 of the top 5 rows
+    observed = QgsVectorLayer("Polygon?crs=EPSG:27700", "observed", "memory")
+    f = QgsFeature()
+    top = y0 + n * cs
+    f.setGeometry(QgsGeometry.fromWkt(
+        "POLYGON((%f %f, %f %f, %f %f, %f %f, %f %f))"
+        % (x0 + 2 * cs, top, x0 + 6 * cs, top, x0 + 6 * cs, top - 5 * cs,
+           x0 + 2 * cs, top - 5 * cs, x0 + 2 * cs, top)))
+    observed.dataProvider().addFeature(f)
+    QgsProject.instance().addMapLayer(observed, False)
+    res = processing.run("lisfloodfp:performance", {
+        "DEPTH": depth, "OBSERVED": observed, "THRESHOLD": 0.1,
+        "OUTPUT_MAP": os.path.join(work, "agreement.tif")})
+    # hits: cols 2-3 x 5 rows = 10; false alarms: cols 0-3 x 10 rows - 10 = 30;
+    # misses: cols 4-5 x 5 rows = 10; correct negatives: 100 - 50 = 50
+    counts = [res[k] for k in ("HITS", "FALSE_ALARMS", "MISSES", "CORRECT_NEGATIVES")]
+    check(counts == [10, 30, 10, 50], counts)
+    check(abs(res["CSI"] - 0.2) < 1e-9 and abs(res["HIT_RATE"] - 0.5) < 1e-9 and
+          abs(res["PRECISION"] - 0.25) < 1e-9 and abs(res["ERROR_BIAS"] - 3.0) < 1e-9, res)
+    codes = gdal.Open(res["OUTPUT_MAP"]).ReadAsArray()
+    check(codes[0, 2] == 2 and codes[9, 0] == 3 and codes[0, 5] == 4 and codes[9, 9] == 1,
+          codes)
+    print("  performance: counts and statistics by hand OK")
+
+
 if __name__ == "__main__":
     app, _provider = _start()
     failures = 0
@@ -496,7 +774,10 @@ if __name__ == "__main__":
                  test_infiltration_is_refused_where_the_model_would_drop_it,
                  test_emulator_trains_and_predicts,
                  test_emulator_rainfall_without_a_profile_is_constant,
-                 test_emulator_two_variables, test_forecast_page_export):
+                 test_emulator_two_variables, test_forecast_page_export,
+                 test_gem15_terrain_builds_a_model, test_gem_rainfall_drives_the_model,
+                 test_roughness_multiplier_scales_every_roughness,
+                 test_sensitivity_and_calibration, test_performance_statistics_by_hand):
         try:
             test()
         except AssertionError as exc:

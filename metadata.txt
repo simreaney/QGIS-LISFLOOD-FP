@@ -14,6 +14,9 @@ about=Drives the LISFLOOD-FP 2D hydraulic flood model from QGIS. Builds the mode
     trained on a range of inflows and rainfall rates predicts maximum flood depth for
     any other inflow or rainfall in about a second, and can be exported as a
     surface-water flood forecast web page driven by Open-Meteo rainfall forecasts.
+    Sensitivity tests run the model over a range of roughness and inflow, and
+    calibrate it against an observed flood extent, scoring each run with accuracy,
+    precision and bias statistics.
     The plugin does not distribute LISFLOOD-FP itself; it compiles or locates a copy
     from your own source checkout.
 
@@ -22,6 +25,34 @@ repository=https://github.com/simreaney/QGIS-LISFLOOD-FP
 homepage=https://github.com/simreaney/QGIS-LISFLOOD-FP
 
 changelog=
+    Unreleased
+    - Sensitivity testing: a new Calibration tab in the panel, and a Processing
+      algorithm, that run the model for every combination of a range of roughness
+      values and a range of inflows. Roughness is the floodplain Manning's n, or a
+      multiplier of all roughness (grid, uniform value and channel n). Results give
+      each run's flooded area and depths, maps of the fraction of runs flooding
+      each cell and the range of its maximum depth, and the relative sensitivity
+      of the flooded area to each parameter. Completed runs are reused
+    - Calibration: given an observed maximum flood extent (polygons), every run
+      is scored and the runs are ranked by CSI or Cohen's kappa, with an agreement
+      map for each. A new extent or threshold rescores without re-running
+    - Performance statistics: compare any maximum depth grid with an observed
+      flood extent, from the Calibration tab or a new Processing algorithm.
+      Accuracy (CSI, hit rate, F1, overall accuracy, kappa), precision (precision,
+      false alarm ratio) and bias (error bias, area ratio), with a map of hits,
+      false alarms and misses. An optional area limits the comparison, and the
+      deck DEM's nodata cells are left out
+    - Build model deck: an optional "multiply all roughness" parameter scales
+      the Manning's n grid, the uniform value and channel n by one factor
+    - GEM-15 terrain: download Google's 15 m terrain (or surface) model for an
+      area, mosaicked across tiles, reprojected and with its gaps filled, from
+      the Model tab (where it becomes the DEM) or a new Processing algorithm
+    - GEM rainfall: download hourly rainfall for the model area from the GEM
+      Global 15 km model (or the other GEM configurations) through Open-Meteo,
+      for the forecast or for a past event, from the Model tab or a new
+      Processing algorithm. Build model deck takes the result as a rainfall file
+    - Fix: time series longer than about 11.6 days (10^6 s) no longer have
+      times rounded into one another, which the model rejected
     0.2
     - Emulator: a new tab in the panel, and three Processing algorithms, that run
       the model over a range of inflows, rainfall rates or both, then fit every
@@ -61,7 +92,7 @@ changelog=
     - First public release: build, run and map LISFLOOD-FP models from QGIS
     - Tracker, repository and homepage now point to the plugin's own GitHub repository
 
-tags=hydrology,flood,inundation,hydraulic,raster,lisflood,modelling,emulator
+tags=hydrology,flood,inundation,hydraulic,raster,lisflood,modelling,emulator,calibration,sensitivity
 
 category=Analysis
 icon=icons/lisflood.svg

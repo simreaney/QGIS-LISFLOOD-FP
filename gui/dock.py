@@ -10,21 +10,26 @@ depth grids do.
 import os
 
 from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsMapLayerProxyModel,
-                       QgsProject, Qgis)
+                       QgsProject, QgsRasterLayer, QgsTask, Qgis)
 from qgis.gui import (QgsExtentGroupBox, QgsFieldComboBox, QgsFileWidget,
                       QgsMapLayerComboBox)
-from qgis.PyQt.QtCore import Qt, QCoreApplication
-from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDockWidget, QDoubleSpinBox,
+from qgis.PyQt.QtCore import Qt, QCoreApplication, QDateTime
+from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDockWidget,
+                                 QDoubleSpinBox, QFileDialog,
                                  QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
                                  QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                                  QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
                                  QVBoxLayout, QWidget)
 
 from ..algs.alg_build_model import OUTPUTS, SOLVERS
+from ..core import openmeteo as OM
 from ..core.runner import RunnerError, probe
+from ..gis import gem15 as G15
+from ..gis import rainfall as RF
 from ..gis import settings
-from ..gis.loader import load_results
+from ..gis.loader import load_results, style_elevation
 from ..qt_compat import enum_value, monospace_font
+from .calibration_tab import CalibrationTab
 from .emulator_tab import EmulatorTab
 from .task import RunTask
 
@@ -46,6 +51,8 @@ class LisfloodDock(QDockWidget):
         tabs.addTab(self._run_tab(), self.tr("Run"))
         self.emulator = EmulatorTab(self)
         tabs.addTab(self._scroll(self.emulator), self.tr("Emulator"))
+        self.calibration = CalibrationTab(self)
+        tabs.addTab(self._scroll(self.calibration), self.tr("Calibration"))
         self.tabs = tabs
 
         outer = QWidget()
@@ -74,6 +81,20 @@ class LisfloodDock(QDockWidget):
         self.dem_combo = QgsMapLayerComboBox()
         self.dem_combo.setFilters(QgsMapLayerProxyModel.RasterLayer)
         form.addRow(self.tr("DEM"), self.dem_combo)
+        row = QHBoxLayout()
+        self.gem15_button = QPushButton(self.tr("Download GEM-15 terrain..."))
+        self.gem15_button.setToolTip(self.tr(
+            "Google's 15 m bare-earth terrain model, for the extent below if it is set, "
+            "otherwise for the map view. Gaps (water, failed matches) are filled, and "
+            "the result becomes the DEM."))
+        self.gem15_button.clicked.connect(self._download_gem15)
+        row.addWidget(self.gem15_button); row.addStretch()
+        form.addRow(row)
+        self.gem15_status = QLabel()
+        self.gem15_status.setWordWrap(True)
+        self.gem15_status.setVisible(False)
+        form.addRow(self.gem15_status)
+        self._gem15_task = None
         self.extent_box = QgsExtentGroupBox()
         self.extent_box.setTitle(self.tr("Extent (optional)"))
         self.extent_box.setCheckable(True)
@@ -194,6 +215,46 @@ class LisfloodDock(QDockWidget):
                                if self.rain.currentRow() >= 0 else None)
         row.addWidget(add); row.addWidget(remove); row.addStretch()
         vbox.addLayout(row)
+        form = QFormLayout()
+        self.gem_model = QComboBox()
+        for model, label in OM.MODELS:
+            self.gem_model.addItem(label, model)
+        self.gem_model.setToolTip(self.tr(
+            "GEM, Environment and Climate Change Canada's weather model, through "
+            "Open-Meteo. GEM Global covers the world at 15 km."))
+        form.addRow(self.tr("Forecast"), self.gem_model)
+        when = QHBoxLayout()
+        self.gem_now = QCheckBox(self.tr("From now"))
+        self.gem_now.setChecked(True)
+        self.gem_start = QDateTimeEdit()
+        self.gem_start.setTimeSpec(enum_value(Qt, "TimeSpec.UTC", "UTC"))
+        self.gem_start.setDisplayFormat("yyyy-MM-dd HH:00 'UTC'")
+        self.gem_start.setCalendarPopup(True)
+        self.gem_start.setDateTime(QDateTime.currentDateTimeUtc())
+        self.gem_start.setEnabled(False)
+        self.gem_start.setToolTip(self.tr(
+            "An older start re-runs an event with the rain GEM forecast for it."))
+        self.gem_now.toggled.connect(lambda on: self.gem_start.setEnabled(not on))
+        self.gem_hours = QSpinBox()
+        self.gem_hours.setRange(1, 384)
+        self.gem_hours.setValue(48)
+        self.gem_hours.setSuffix(" h")
+        for w in (self.gem_now, self.gem_start, self.gem_hours):
+            when.addWidget(w)
+        form.addRow(self.tr("Start"), when)
+        vbox.addLayout(form)
+        row = QHBoxLayout()
+        self.gem_button = QPushButton(self.tr("Download rainfall"))
+        self.gem_button.setToolTip(self.tr(
+            "Fills the table with the area's rainfall, averaged over the GEM cells that "
+            "cover the DEM (or the extent, if set), and sets the simulation time to match."))
+        self.gem_button.clicked.connect(self._download_rain)
+        row.addWidget(self.gem_button); row.addStretch()
+        vbox.addLayout(row)
+        self.gem_status = QLabel()
+        self.gem_status.setWordWrap(True)
+        vbox.addWidget(self.gem_status)
+        self._rain_task = None
         outer.addWidget(box)
 
         # infiltration -- uniform only: a grid needs the sub-grid model, which the
@@ -282,6 +343,117 @@ class LisfloodDock(QDockWidget):
         row.addWidget(self.cancel_button); row.addWidget(self.load_button); row.addStretch()
         outer.addLayout(row)
         return page
+
+    # -- terrain download ----------------------------------------------------
+    def _download_area(self):
+        """(extent, crs) to download for: the extent box if set, else the map view."""
+        if self.extent_box.isChecked():
+            return self.extent_box.outputExtent(), self.extent_box.outputCrs()
+        canvas = self.iface.mapCanvas() if hasattr(self.iface, "mapCanvas") else None
+        if canvas is None:
+            return None, None
+        return canvas.extent(), canvas.mapSettings().destinationCrs()
+
+    def _download_gem15(self, checked=False, path=None):
+        extent, crs = self._download_area()
+        if extent is None or extent.isEmpty():
+            self.iface.messageBar().pushMessage(
+                "LISFLOOD-FP", self.tr("Set the extent, or zoom the map to the area."),
+                level=Qgis.Warning, duration=6)
+            return
+        if path is None:
+            start = self.deck_widget.filePath() or QgsProject.instance().homePath() or ""
+            path, _filter = QFileDialog.getSaveFileName(
+                self, self.tr("Save GEM-15 terrain"),
+                os.path.join(os.path.dirname(start) if start else "", "gem15_dtm.tif"),
+                self.tr("GeoTIFF (*.tif)"))
+            if not path:
+                return
+        if not path.lower().endswith((".tif", ".tiff")):
+            path += ".tif"
+        context = QgsProject.instance().transformContext()
+
+        def work(_task):
+            return G15.download(extent, crs, path, context=context)
+
+        self._gem15_task = QgsTask.fromFunction(
+            self.tr("Downloading GEM-15 terrain"), work, on_finished=self._gem15_downloaded)
+        self.gem15_button.setEnabled(False)
+        self.gem15_status.setVisible(True)
+        self.gem15_status.setText(self.tr("Downloading GEM-15 terrain..."))
+        QgsApplication.taskManager().addTask(self._gem15_task)
+
+    def _gem15_downloaded(self, exception, result=None):
+        self._gem15_task = None
+        self.gem15_button.setEnabled(True)
+        if exception is not None or not result:
+            text = str(exception) if exception is not None else self.tr("Nothing came back.")
+            self.gem15_status.setText(text)
+            self.iface.messageBar().pushMessage("LISFLOOD-FP", text, level=Qgis.Warning,
+                                                duration=8)
+            return
+        layer = QgsRasterLayer(result["path"], self.tr("GEM-15 terrain"), "gdal")
+        if not layer.isValid():
+            self.gem15_status.setText(self.tr("Could not open %s.") % result["path"])
+            return
+        style_elevation(layer)
+        QgsProject.instance().addMapLayer(layer)
+        self.dem_combo.setLayer(layer)
+        self.gem15_status.setText(" ".join([
+            G15.describe(result),
+            self.tr("It is now the DEM."),
+            self.tr("GEM-15 (c) Google, CC BY 4.0; experimental, heights above EGM96.")]))
+
+    # -- rainfall download ---------------------------------------------------
+    def _download_rain(self):
+        """Fetch the area's rainfall on a worker thread, then fill the table."""
+        if self.extent_box.isChecked():
+            extent, crs = self.extent_box.outputExtent(), self.extent_box.outputCrs()
+        else:
+            dem = self.dem_combo.currentLayer()
+            if dem is None:
+                self.iface.messageBar().pushMessage(
+                    "LISFLOOD-FP", self.tr("Choose a DEM first: the rainfall is for its area."),
+                    level=Qgis.Warning, duration=6)
+                return
+            extent, crs = dem.extent(), dem.crs()
+        start = (None if self.gem_now.isChecked()
+                 else self.gem_start.dateTime().toUTC().toSecsSinceEpoch())
+        model, hours = self.gem_model.currentData(), self.gem_hours.value()
+        context = QgsProject.instance().transformContext()
+
+        def work(_task):
+            return RF.download(extent, crs, model, start, hours, context)
+
+        self._rain_task = QgsTask.fromFunction(
+            self.tr("Downloading rainfall"), work, on_finished=self._rain_downloaded)
+        self.gem_button.setEnabled(False)
+        self.gem_status.setText(self.tr("Downloading %s...") % OM.LABELS[model])
+        QgsApplication.taskManager().addTask(self._rain_task)
+
+    def _rain_downloaded(self, exception, result=None):
+        self._rain_task = None
+        self.gem_button.setEnabled(True)
+        if exception is not None or not result:
+            text = str(exception) if exception is not None else self.tr("No rainfall came back.")
+            self.gem_status.setText(text)
+            self.iface.messageBar().pushMessage("LISFLOOD-FP", text, level=Qgis.Warning,
+                                                duration=8)
+            return
+        self.fill_rain(result["times"], result["rates"])
+        self.sim_time.setValue(result["hours"] * 3600.0)
+        self.gem_status.setText(" ".join(
+            [RF.describe(result)] + result["notes"] +
+            [self.tr("The table now holds it, with time 0 at the start; the simulation "
+                     "time is set to %g s.") % (result["hours"] * 3600.0),
+             self.tr("Data: Open-Meteo.com (CC BY 4.0).")]))
+
+    def fill_rain(self, times, rates):
+        """Replace the rainfall table's rows."""
+        self.rain.setRowCount(len(times))
+        for row, (t, v) in enumerate(zip(times, rates)):
+            self.rain.setItem(row, 0, QTableWidgetItem("%.10g" % t))
+            self.rain.setItem(row, 1, QTableWidgetItem("%g" % v))
 
     @staticmethod
     def _spin(value, lo, hi, decimals, tip=None):

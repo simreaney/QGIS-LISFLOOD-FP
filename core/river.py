@@ -107,6 +107,17 @@ def format_point(p):
     return line
 
 
+def scale_roughness(segments, factor):
+    """Multiply every cross-section's Manning's n by `factor`.
+
+    Cross-sections without geometry are left alone: the model interpolates their n
+    from the scaled neighbours, so they scale too.
+    """
+    factor = float(factor)
+    return [[p._replace(n=p.n * factor) if p.n is not None else p for p in segment]
+            for segment in segments]
+
+
 def write_river(path, segments, force_tribs=None):
     """Write a .river file.
 
