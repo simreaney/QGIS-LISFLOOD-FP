@@ -3,7 +3,7 @@ name=QGIS-LISFLOOD-FP
 qgisMinimumVersion=3.28
 qgisMaximumVersion=4.99
 description=Build, run and map LISFLOOD-FP hydraulic flood inundation models
-version=0.2
+version=0.3
 author=Sim Reaney
 email=sim.reaney@durham.ac.uk
 
@@ -25,7 +25,7 @@ repository=https://github.com/simreaney/QGIS-LISFLOOD-FP
 homepage=https://github.com/simreaney/QGIS-LISFLOOD-FP
 
 changelog=
-    Unreleased
+    0.3
     - Sensitivity testing: a new Calibration tab in the panel, and a Processing
       algorithm, that run the model for every combination of a range of roughness
       values and a range of inflows. Roughness is the floodplain Manning's n, or a
