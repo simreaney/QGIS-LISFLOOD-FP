@@ -34,6 +34,7 @@ Step 4 does the whole build of LISFLOOD-FP for you and registers the result. The
 | `lisfloodfp:runmodel` | Run an existing `.par`, with progress and cancellation. |
 | `lisfloodfp:simulate` | Build and run in one step. |
 | `lisfloodfp:loadresults` | Load output grids as styled layers. |
+| `lisfloodfp:exportflow` | Export a finished run as a 3D animation, with particles drifting on the water. |
 | `lisfloodfp:buildbinary` | Compile or locate the executable. |
 | `lisfloodfp:trainemulator` | Run the model over a range of inflows and/or rainfall, then fit an emulator. |
 | `lisfloodfp:fitemulator` | Refit an emulator with another method, and compare methods. No model runs. |
@@ -286,6 +287,64 @@ rate, depths are scaled down to nothing at 0 mm/hr.
 
 Rainfall forecasts are from Open-Meteo.com (CC BY 4.0), which is free for non-commercial
 use. Basemaps are from OpenStreetMap, OpenTopoMap and Esri.
+
+## Flow animation
+
+A finished run can be exported as a 3D animation of the water flowing. The flood rises
+and falls over the terrain. Particles drift on its surface, with trails behind them.
+
+**To make one.**
+
+1. On the Run tab, set *Outputs* to **Depth + velocity + discharge**.
+2. Choose a save interval that shows the flood changing: 20 to 100 saves is plenty.
+3. Run the model.
+4. Click *Export flow animation* on the Run tab, or use `lisfloodfp:exportflow`.
+
+The result is one HTML file. It needs no server and no internet connection, so it can
+be opened from disk, emailed or put on any web host. The browser must support WebGL 2,
+as all current ones do.
+
+**What the page does.**
+
+- Drag to turn the view, scroll to zoom, and right-drag to move.
+- Colour the water naturally, by depth or by speed.
+- Click a point to follow its depth and speed through the run.
+- Change the number of particles, their trails and drift, and the height stretch.
+- Save an image, or record a video of the whole run.
+
+**Draping a map.** Choose an aerial photo or street map to lay over the terrain. It
+becomes part of the page. Check that its licence lets you share it.
+
+**Where the velocity comes from.** The page says which of these it used.
+
+| Results saved | Velocity |
+|---|---|
+| `.Vx` and `.Vy` | The model's own. |
+| `.Qx` and `.Qy` only | Discharge divided by the depth of flow between cells. |
+| Depth only | Estimated from the slope of the water with Manning's equation. |
+
+With sub-grid channels, the model writes zeros to `.Vx` and `.Vy`. The discharge grids
+are used instead, so choose an output that includes them.
+
+An estimate shows roughly where the water goes. Do not quote its speeds.
+
+**What is real and what is drawn.**
+
+- Depth and velocity are the model's at every save. In between, they are interpolated,
+  and the edge of the water is moved smoothly from one save to the next.
+- Particles show direction and *relative* speed. They drift slower or faster than the
+  clock, so that they are easy to watch. *Drift in step with the clock* turns that off.
+- Each cell has one velocity, averaged over its depth. The model has no waves, eddies
+  smaller than a cell, or faster water at the surface.
+- The model saves no velocity for 1D channels, so theirs is estimated with Manning's
+  equation along the channel. In tests with the river in its banks, that estimate
+  carried the discharge the model was given.
+- Height is stretched on flat ground. *Height stretch* on the *Display* menu says by
+  how much.
+
+**Large grids.** Above 250,000 cells, cells are averaged in square blocks that keep the
+volume and the discharge. Above 120 saves, evenly spaced ones are used. Both limits are
+advanced settings. A 320 × 220 grid with 41 saves comes to about 1.2 MB.
 
 ## Sensitivity testing and calibration
 

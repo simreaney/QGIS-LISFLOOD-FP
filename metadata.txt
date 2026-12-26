@@ -16,7 +16,8 @@ about=Drives the LISFLOOD-FP 2D hydraulic flood model from QGIS. Builds the mode
     surface-water flood forecast web page driven by Open-Meteo rainfall forecasts.
     Sensitivity tests run the model over a range of roughness and inflow, and
     calibrate it against an observed flood extent, scoring each run with accuracy,
-    precision and bias statistics.
+    precision and bias statistics. A finished run can be exported as a 3D web page
+    that shows the water flowing, with particles drifting on its surface.
     The plugin does not distribute LISFLOOD-FP itself; it compiles or locates a copy
     from your own source checkout.
 
@@ -25,6 +26,13 @@ repository=https://github.com/simreaney/QGIS-LISFLOOD-FP
 homepage=https://github.com/simreaney/QGIS-LISFLOOD-FP
 
 changelog=
+    Unreleased
+    - Flow animation: export a finished run as a 3D web page, from the Run tab or a new
+      Processing algorithm. The flood rises and falls over the terrain, and particles
+      drift on the water with trails behind them. Water can be coloured by depth or
+      speed, a map or aerial photo draped over the terrain, and an image or video
+      saved from the page. Uses the model's velocity grids, or its discharge grids, or
+      an estimate from the slope of the water
     0.3
     - Sensitivity testing: a new Calibration tab in the panel, and a Processing
       algorithm, that run the model for every combination of a range of roughness

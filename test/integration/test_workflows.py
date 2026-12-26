@@ -766,6 +766,105 @@ def test_performance_statistics_by_hand():
     print("  performance: counts and statistics by hand OK")
 
 
+def test_flow_animation_export():
+    """Velocity signs are read as the model writes them, and every source agrees.
+
+    The y axis is the one to watch: rows run north to south, so a file that is read the
+    wrong way up still looks like a flood, with the water running uphill. The storage
+    cell and FV1 solvers write opposite signs.
+    """
+    import json
+    import re
+    import processing
+    import numpy as np
+    from lisflood_fp.algs.alg_build_model import OUTPUTS, SOLVERS
+    from lisflood_fp.core import flow as F
+    work = tempfile.mkdtemp(prefix="lf_it_flow_")
+    n, cs, x0, y0 = 40, 10.0, 400000.0, 300000.0
+    keys = [key for key, _ in OUTPUTS]
+    outputs = [keys.index(k) for k in ("depth", "velocity", "discharge")]
+    # the same valley, falling to the west and then to the south
+    falls = {
+        "west": (lambda xx, yy: 10.0 + xx * 0.05 + abs(yy - n / 2.0) * 0.08,
+                 ["E", str(y0 + 15 * cs), str(y0 + 25 * cs), "QFIX", "20",
+                  "W", str(y0), str(y0 + n * cs), "FREE", ""]),
+        "south": (lambda xx, yy: 10.0 + (n - yy) * 0.05 + abs(xx - n / 2.0) * 0.08,
+                  ["N", str(x0 + 15 * cs), str(x0 + 25 * cs), "QFIX", "20",
+                   "S", str(x0), str(x0 + n * cs), "FREE", ""]),
+    }
+    solvers = [key for key, _ in SOLVERS]
+    for way, solver in (("west", ""), ("south", ""), ("south", "fv1")):
+        builder, edges = falls[way]
+        dem = _dem(work, n, n, cs, x0, y0, builder, name=way + solver)
+        QgsProject.instance().addMapLayer(dem, False)
+        deck = os.path.join(work, "deck_" + way + solver)
+        processing.run("lisfloodfp:simulate", {
+            "DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+            "MANNING_VALUE": 0.03, "EDGE_BOUNDARIES": edges,
+            "SIM_TIME": 1200, "SAVEINT": 200, "SOLVER": solvers.index(solver),
+            "OUTPUTS": outputs, "OUTPUT": deck})
+        results = os.path.join(deck, "results")
+
+        run = F.Run(results)
+        check(run.source == F.VELOCITY, "the model's own velocities should be used")
+        number = run.numbers[-1]
+        depth = run.depth(number)
+        wet = depth > 0.1
+        check(wet.sum() > 50, "the valley should be flooded")
+        u, v = run.velocity(number, depth)
+        along = -u if way == "west" else v
+        check(np.median(along[wet]) > 0.2, "water should run %s, median %.3f m/s"
+              % (way, np.median(along[wet])))
+        speed = np.hypot(u, v)[wet]
+        for source, closeness in ((F.DISCHARGE, 0.1), (F.ESTIMATE, 0.5)):
+            run.source = source
+            a, b = run.velocity(number, depth)
+            off = np.median(np.hypot(a - u, b - v)[wet]) / np.median(speed)
+            check(off < closeness, "%s: %.0f%% away from the model" % (source, 100 * off))
+
+        page = os.path.join(work, way + ".html")
+        out = processing.run("lisfloodfp:exportflow", {
+            "FOLDER": results, "TITLE": "Falls " + way, "OUTPUT": page})
+        text = open(page, encoding="utf-8").read()
+        meta = json.loads(re.search(r'id="meta">(.*?)</script>', text, re.S).group(1))
+        check(meta["title"] == "Falls " + way and meta["times"][-1] == 1200, meta["times"])
+        check(out["SIZE_MB"] > 0 and out["SOURCE"], out)
+        print("  flow animation: %s water runs %s, %.1f m/s, three sources agree OK"
+              % (solver or "storage cell", way, np.median(speed)))
+
+    # 8 m3/s stays within a 10 m wide channel, and the grids hold none of it
+    rivers = QgsVectorLayer("LineString?crs=EPSG:27700", "flow_channel", "memory")
+    rivers.dataProvider().addAttributes(
+        [QgsField(name, QVariant.Double) for name in ("width", "manning", "bed_up", "bed_dn")]
+        + [QgsField(name, QVariant.String) for name in ("bc_up", "up_value", "bc_dn")])
+    rivers.updateFields()
+    f = QgsFeature(rivers.fields())
+    f.setGeometry(QgsGeometry.fromPolylineXY([
+        QgsPointXY(x0 + 200, y0 + 395), QgsPointXY(x0 + 220, y0 + 200), QgsPointXY(x0 + 200, y0 + 5)]))
+    f.setAttributes([10.0, 0.035, 9.0, 7.2, "QFIX", "8.0", "FREE"])
+    rivers.dataProvider().addFeature(f)
+    dem = _dem(work, n, n, cs, x0, y0, falls["south"][0], name="channel")
+    for layer in (rivers, dem):
+        QgsProject.instance().addMapLayer(layer, False)
+    deck = os.path.join(work, "deck_channel")
+    processing.run("lisfloodfp:simulate", {
+        "DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+        "MANNING_VALUE": 0.03, "RIVER": rivers, "RIVER_WIDTH": "width",
+        "RIVER_MANNING": "manning", "RIVER_BED_UP": "bed_up", "RIVER_BED_DN": "bed_dn",
+        "RIVER_BC_UP": "bc_up", "RIVER_BC_UP_VALUE": "up_value", "RIVER_BC_DN": "bc_dn",
+        "SIM_TIME": 1200, "SAVEINT": 200, "SOLVER": 0, "OUTPUTS": outputs, "OUTPUT": deck})
+    run = F.Run(os.path.join(deck, "results"))
+    depth = run.depth(run.numbers[-1])
+    u, v = run.velocity(run.numbers[-1], depth)
+    r, c = run.channel["row"], run.channel["col"]
+    carried = np.median((10.0 * depth * np.hypot(u, v))[r, c])
+    check(run.burned and abs(carried - 8.0) < 0.8 and np.median(v[r, c]) > 0,
+          "the channel should carry 8 m3/s south, not %.2f" % carried)
+    out = processing.run("lisfloodfp:exportflow", {
+        "FOLDER": os.path.join(deck, "results"), "OUTPUT": os.path.join(work, "channel.html")})
+    print("  flow animation: a channel fed 8 m3/s carries %.1f m3/s OK" % carried)
+
+
 if __name__ == "__main__":
     app, _provider = _start()
     failures = 0
@@ -777,7 +876,8 @@ if __name__ == "__main__":
                  test_emulator_two_variables, test_forecast_page_export,
                  test_gem15_terrain_builds_a_model, test_gem_rainfall_drives_the_model,
                  test_roughness_multiplier_scales_every_roughness,
-                 test_sensitivity_and_calibration, test_performance_statistics_by_hand):
+                 test_sensitivity_and_calibration, test_performance_statistics_by_hand,
+                 test_flow_animation_export):
         try:
             test()
         except AssertionError as exc:

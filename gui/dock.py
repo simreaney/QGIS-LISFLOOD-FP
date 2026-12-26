@@ -10,10 +10,12 @@ depth grids do.
 import os
 
 from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsMapLayerProxyModel,
-                       QgsProject, QgsRasterLayer, QgsTask, Qgis)
+                       QgsProcessingAlgRunnerTask, QgsProcessingContext, QgsProject,
+                       QgsRasterLayer, QgsTask, Qgis)
 from qgis.gui import (QgsExtentGroupBox, QgsFieldComboBox, QgsFileWidget,
                       QgsMapLayerComboBox)
-from qgis.PyQt.QtCore import Qt, QCoreApplication, QDateTime
+from qgis.PyQt.QtCore import Qt, QCoreApplication, QDateTime, QUrl
+from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDockWidget,
                                  QDoubleSpinBox, QFileDialog,
                                  QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
@@ -24,6 +26,7 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDockWidge
 from ..algs.alg_build_model import OUTPUTS, SOLVERS
 from ..core import openmeteo as OM
 from ..core.runner import RunnerError, probe
+from ..gis import flow_page as FP
 from ..gis import gem15 as G15
 from ..gis import rainfall as RF
 from ..gis import settings
@@ -32,6 +35,7 @@ from ..qt_compat import enum_value, monospace_font
 from .calibration_tab import CalibrationTab
 from .emulator_tab import EmulatorTab
 from .task import RunTask
+from .widgets import TaskFeedback
 
 
 class LisfloodDock(QDockWidget):
@@ -342,6 +346,36 @@ class LisfloodDock(QDockWidget):
         self.load_button.clicked.connect(self._load)
         row.addWidget(self.cancel_button); row.addWidget(self.load_button); row.addStretch()
         outer.addLayout(row)
+
+        box = QGroupBox(self.tr("Flow animation"))
+        vbox = QVBoxLayout(box)
+        note = QLabel(self.tr(
+            "A 3D web page of the finished run, with particles drifting on the water. For "
+            "the model's own velocities, run with Outputs set to Depth + velocity + "
+            "discharge; otherwise they are estimated."))
+        note.setWordWrap(True)
+        vbox.addWidget(note)
+        form = QFormLayout()
+        self.flow_drape = QgsMapLayerComboBox()
+        self.flow_drape.setFilters(QgsMapLayerProxyModel.RasterLayer)
+        self.flow_drape.setAllowEmptyLayer(True, self.tr("Shaded terrain only"))
+        self.flow_drape.setCurrentIndex(0)
+        self.flow_drape.setToolTip(self.tr(
+            "An aerial photo or street map to lay over the terrain. It becomes part of the "
+            "page, so check that its licence lets you share it."))
+        form.addRow(self.tr("Map to drape"), self.flow_drape)
+        vbox.addLayout(form)
+        row = QHBoxLayout()
+        self.flow_button = QPushButton(self.tr("Export flow animation..."))
+        self.flow_button.clicked.connect(self._export_flow)
+        self.flow_open = QPushButton(self.tr("Open animation"))
+        self.flow_open.setEnabled(False)
+        self.flow_open.clicked.connect(self._open_flow)
+        row.addWidget(self.flow_button); row.addWidget(self.flow_open); row.addStretch()
+        vbox.addLayout(row)
+        self._flow = None
+        self._flow_page = ""
+        outer.addWidget(box)
         return page
 
     # -- terrain download ----------------------------------------------------
@@ -642,6 +676,78 @@ class LisfloodDock(QDockWidget):
             project=QgsProject.instance(),
             group_name="LISFLOOD-FP: %s" % (par.get("resroot") or "res"))
         self._append(self.tr("Loaded %d layer(s).") % len(layers), 0)
+
+    # -- flow animation --------------------------------------------------
+    def _flow_results(self):
+        """(results folder, .par) of this session's run, or of the deck folder chosen."""
+        from ..core.par import ParFile
+        if self._deck:
+            return self._deck["RESULTS_FOLDER"], self._deck["PAR_FILE"]
+        par_path = os.path.join(self.deck_widget.filePath() or "", "model.par")
+        if not os.path.isfile(par_path):
+            return None, None
+        dirroot = ParFile.parse(par_path).get("dirroot") or ""
+        return os.path.join(os.path.dirname(par_path), dirroot), par_path
+
+    def _export_flow(self, checked=False, path=None):
+        from ..core.par import ParFile
+        results, par_path = self._flow_results()
+        if not results or not os.path.isdir(results):
+            self.iface.messageBar().pushMessage(
+                "LISFLOOD-FP", self.tr("Run a model first, or choose the deck folder of a "
+                                       "finished run on the Model tab."),
+                level=Qgis.Warning, duration=6)
+            return
+        if path is None:
+            path, _filter = QFileDialog.getSaveFileName(
+                self, self.tr("Save flow animation"),
+                os.path.join(os.path.dirname(par_path), FP.DEFAULT_NAME),
+                self.tr("Web page (*.html)"))
+            if not path:
+                return
+        if not path.lower().endswith((".html", ".htm")):
+            path += ".html"
+        params = {"FOLDER": results, "PAR_FILE": par_path, "OUTPUT": path,
+                  "RESROOT": ParFile.parse(par_path).get("resroot") or "res"}
+        if self.flow_drape.currentLayer() is not None:
+            params["DRAPE"] = [self.flow_drape.currentLayer()]
+        alg = QgsApplication.processingRegistry().createAlgorithmById("lisfloodfp:exportflow")
+        if alg is None:
+            self._append(self.tr("The flow animation algorithm is not available."), 2)
+            return
+        context = QgsProcessingContext()
+        context.setProject(QgsProject.instance())
+        feedback = TaskFeedback()
+        queued = enum_value(Qt, "ConnectionType.QueuedConnection", "QueuedConnection")
+        feedback.logged.connect(self._append, queued)
+        feedback.progressChanged.connect(self._flow_progress, queued)
+        task = QgsProcessingAlgRunnerTask(alg, params, context, feedback)
+        task.executed.connect(self._flow_exported)
+        # the task, its context and feedback must outlive this call
+        self._flow = (alg, task, context, feedback)
+        self.flow_button.setEnabled(False)
+        self._append(self.tr("Making the flow animation..."), 0)
+        QgsApplication.taskManager().addTask(task)
+
+    def _flow_progress(self, value):
+        self.flow_button.setText(self.tr("Exporting... %d%%") % int(value))
+
+    def _flow_exported(self, ok, results):
+        self._flow = None
+        self.flow_button.setEnabled(True)
+        self.flow_button.setText(self.tr("Export flow animation..."))
+        if not ok or not (results or {}).get("OUTPUT"):
+            self._append(self.tr("The flow animation was not written; see the messages "
+                                 "above."), 2)
+            return
+        self._flow_page = results["OUTPUT"]
+        self.flow_open.setEnabled(True)
+        self._append(self.tr("Flow animation ready (%.1f MB): %s")
+                     % (results.get("SIZE_MB") or 0.0, self._flow_page), 0)
+
+    def _open_flow(self):
+        if self._flow_page and os.path.exists(self._flow_page):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._flow_page))
 
     # -- display ---------------------------------------------------------
     def _append(self, text, level):

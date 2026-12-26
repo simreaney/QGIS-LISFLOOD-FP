@@ -14,6 +14,7 @@ from .algs.alg_emulator_fit import FitEmulatorAlgorithm
 from .algs.alg_emulator_predict import PredictEmulatorAlgorithm
 from .algs.alg_emulator_train import TrainEmulatorAlgorithm
 from .algs.alg_emulator_webpage import ExportForecastPageAlgorithm
+from .algs.alg_flow_animation import ExportFlowAnimationAlgorithm
 from .algs.alg_load_results import LoadResultsAlgorithm
 from .algs.alg_performance import PerformanceAlgorithm
 from .algs.alg_run import RunModelAlgorithm
@@ -39,7 +40,8 @@ class LisfloodProvider(QgsProcessingProvider):
         for cls in (BuildModelAlgorithm, DownloadGem15Algorithm, DownloadRainfallAlgorithm,
                     RunModelAlgorithm,
                     SimulateAlgorithm,
-                    LoadResultsAlgorithm, BuildBinaryAlgorithm, TrainEmulatorAlgorithm,
+                    LoadResultsAlgorithm, ExportFlowAnimationAlgorithm,
+                    BuildBinaryAlgorithm, TrainEmulatorAlgorithm,
                     FitEmulatorAlgorithm, PredictEmulatorAlgorithm,
                     ExportForecastPageAlgorithm, SensitivityAlgorithm,
                     PerformanceAlgorithm):
