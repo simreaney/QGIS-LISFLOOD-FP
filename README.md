@@ -323,6 +323,9 @@ becomes part of the page. Check that its licence lets you share it.
 | `.Qx` and `.Qy` only | Discharge divided by the depth of flow between cells. |
 | Depth only | Estimated from the slope of the water with Manning's equation. |
 
+With sub-grid channels, the model writes zeros to `.Vx` and `.Vy`. The discharge grids
+are used instead, so choose an output that includes them.
+
 An estimate shows roughly where the water goes. Do not quote its speeds.
 
 **What is real and what is drawn.**
@@ -333,7 +336,9 @@ An estimate shows roughly where the water goes. Do not quote its speeds.
   clock, so that they are easy to watch. *Drift in step with the clock* turns that off.
 - Each cell has one velocity, averaged over its depth. The model has no waves, eddies
   smaller than a cell, or faster water at the surface.
-- 1D channel cells have no velocity grid, so theirs is estimated along the channel.
+- The model saves no velocity for 1D channels, so theirs is estimated with Manning's
+  equation along the channel. In tests with the river in its banks, that estimate
+  carried the discharge the model was given.
 - Height is stretched on flat ground. *Height stretch* on the *Display* menu says by
   how much.
 

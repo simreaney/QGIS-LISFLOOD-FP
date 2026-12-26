@@ -167,6 +167,70 @@ def test_flow_the_wrong_way_is_turned_round():
     check(blobs["speed"] == F.prepare(F.Run(_deck()))[1]["speed"], "the same flow comes out")
 
 
+def test_centred_grids_of_the_shallow_water_solvers():
+    """FV1 and DG2 write cell centres, with y towards the north and discharge per metre."""
+    want, _ = F.prepare(F.Run(_deck()))
+    for per_metre in (False, True):
+        folder, results = _copy()
+        for n in range(7):
+            stem = os.path.join(results, "res-%04d" % n)
+            spec, depth = F.read_grid(stem + ".wd")
+            for ext, axis, sign in ((".Vx", 1, 1.0), (".Vy", 0, -1.0)):
+                _spec, faces = F.read_grid(stem + ext)
+                speed = sign * F.to_centres(faces, depth.shape, axis)
+                X.write_grid(stem + ext, speed, spec.xll, spec.yll, spec.cellsize)
+                X.write_grid(stem + ext.replace("V", "Q"), speed * depth, spec.xll, spec.yll,
+                             spec.cellsize)
+        if per_metre:
+            _set_par(folder, drop=("voutput",))
+        run, said = F.Run(results), []
+        check(run.source == (F.DISCHARGE if per_metre else F.VELOCITY), run.source)
+        depth = run.depth(3)
+        a, b = run.velocity(3, depth)
+        u, v = F.Run(_deck()).velocity(3, depth)
+        check(np.hypot(a - u, b - v)[depth > 0.1].max() < 0.02, "the same flow comes out")
+        F.prepare(run, say=lambda t, level=0: said.append(t))
+        check(not any("reversed" in t for t in said), said)
+
+
+def test_grids_of_zeros_are_passed_over():
+    folder, results = _copy()
+    for name in os.listdir(results):
+        if name.endswith((".Vx", ".Vy")):
+            path = os.path.join(results, name)
+            spec, values = F.read_grid(path)
+            X.write_grid(path, 0 * values, spec.xll, spec.yll, spec.cellsize)
+    run = F.Run(results)
+    check(run.source == F.DISCHARGE and "zeros" in run.notes[0], (run.source, run.notes))
+
+
+def test_subgrid_channels_use_both_discharges():
+    # a 4 m channel, 1.5 m deep to its banks, in 10 m cells with 0.5 m over the floodplain
+    ground, bed = np.full((3, 5), 10.0), np.full((3, 5), 10.0)
+    bed[1], width = 8.5, np.zeros((3, 5))
+    width[1] = 4.0
+    depth = 10.5 - bed
+    q, qc = np.full((3, 6), 1.5), np.zeros((3, 6))
+    qc[1] = 16.0
+    v = F.subgrid_velocity(q, qc, bed, ground, depth, width, 10.0, 1)
+    check(np.allclose(v[0], 1.5 / 5.0), "floodplain: %s" % v[0])
+    check(np.allclose(v[1], 17.5 / (0.5 * 6 + 2.0 * 4)), "channel: %s" % v[1])
+    turned = F.subgrid_velocity(q.T, qc.T, bed.T, ground.T, depth.T, width.T, 10.0, 0)
+    check(np.allclose(turned, v.T))
+
+
+def test_terrain_the_model_ran_with_is_preferred():
+    folder, results = _copy()
+    spec, dem = F.read_grid(os.path.join(folder, "dem.asc"))
+    dem[20, 10:20] -= 2.0
+    X.write_grid(os.path.join(results, "res.dem"), dem, spec.xll, spec.yll, spec.cellsize)
+    run = F.Run(results)
+    check(np.allclose(run.bed, dem) and np.allclose((run.ground - run.bed)[20, 10:20], 2.0))
+    os.remove(os.path.join(folder, "dem.asc"))
+    _set_par(folder, drop=("DEMfile",))
+    check(np.allclose(F.Run(results).bed, dem), "the results are enough on their own")
+
+
 def test_channel_cells_get_a_velocity():
     spec = GridSpec(20, 10, 0.0, 0.0, 10.0, -9999.0)
     points = [river.point(5, 55, 8, 0.03, 9.0), river.point(100, 55),
@@ -189,6 +253,20 @@ def test_channel_cells_get_a_velocity():
     want = np.sqrt(0.38 / 190) / 0.03
     check(np.allclose(u[4, 4:-4], want, rtol=0.05), (u[4], want))
     check(not v.any() and not u[:4].any(), "only the channel moves")
+    # flow over the banks is not the flow of the channel; a pool with a level surface
+    # still moves under the kinematic solver, and is still under the diffusive one
+    depth[4] = 12.0 - bed[4]
+    u[4] = 0.4
+    F.channel_velocity(u, v, bed, depth, cells, 10.0, 10.0)
+    check(u[4].min() > 1.0, u[4])
+    F.channel_velocity(u, v, bed, depth, cells, 10.0, 10.0, diffusive=True)
+    check(np.abs(u[4]).max() < 0.05, u[4])
+    # cells the model cut, one row off the line, take the nearest point's properties
+    cut = np.zeros((10, 20), dtype=bool)
+    cut[5, 3:9] = True
+    cells = F.channel_cells(back, spec, cut)
+    check(set(cells["row"]) == {5} and cells["col"].tolist() == list(range(3, 9)), cells)
+    check(np.allclose(cells["fall"], 0.002) and np.allclose(cells["n"], 0.03), cells)
 
 
 def test_read_river_with_tributaries():

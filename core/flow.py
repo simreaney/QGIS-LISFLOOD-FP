@@ -10,22 +10,31 @@ put on any web host. It fetches nothing.
 **Where the velocity comes from**, best first:
 
 1. `.Vx`/`.Vy`, the model's own velocities (the `voutput` keyword).
-2. `.Qx`/`.Qy` (`qoutput`), divided by the depth of flow through each cell face. That
+2. `.Qx`/`.Qy` (the `qoutput` keyword), divided by the depth of flow through each cell face. That
    depth is the higher water surface less the higher bed, as in the model.
 3. Neither: Manning's equation on the slope of the water surface. This gives a
    believable direction and a rough speed, not a model result, and the page says so.
 
 The model writes `.Vx` and `.Qx` on the faces between cells, with one column more than
 the depth grid (one row more for `.Vy` and `.Qy`); a cell takes the mean of its two
-faces. The FV1 and DG2 solvers keep velocity at cell centres, so a grid with the
-depth grid's shape is used as it is. Rows run north to south, and so does a positive y
-velocity. `flow_sense` checks both signs against the slope of the water surface, because
-an animation of water running uphill would be worse than none.
+faces. Rows run north to south, and so does a positive y velocity. The FV1 and DG2
+solvers differ in all three: their grids are at cell centres, a positive y velocity runs
+north, and `.Qx` is per metre of width. Their grids are told apart by having the depth
+grid's shape. `flow_sense` checks both signs against the slope of the water surface,
+because an animation of water running uphill would be worse than none.
 
-**1D channels.** The channel solver carries the flow of `.river` cells itself and leaves
-their floodplain velocity at zero, so particles would stop dead at the river. In those
-cells the velocity is estimated from Manning's equation along the channel. The model
-also swaps the DEM for the channel bed there, so the terrain is lowered to match.
+**The terrain** is `res.dem`, which the model writes at the start of each run: the DEM
+with the beds of its channels cut into it. The water surface is that plus the depth, with
+every solver. The deck's own DEM still gives the floodplain level beside a channel.
+
+**1D channels.** The channel solver carries the flow of `.river` cells itself and saves
+none of it on the grid, which holds only what crosses their banks. Their velocity is
+estimated from Manning's equation along the channel: on the slope of its bed for the
+default kinematic solver, or of its water surface with the `diffusive` keyword.
+
+**Sub-grid channels.** The sub-grid solver writes zeros to `.Vx`, but splits discharge
+into `.Qx` over the floodplain and `.Qcx` in the channel. A face takes both, over the
+area of both.
 
 **What is stored.** The part of the grid the flood reaches, with a margin. A grid with
 more cells than the limit is averaged in square blocks: bed and depth as means, and
@@ -37,6 +46,7 @@ cells that are ever wet are kept.
 """
 
 import base64
+import glob
 import gzip
 import html
 import json
@@ -152,6 +162,15 @@ def face_velocity(q, bed, depth, width, axis):
     """Velocity on cell faces from discharge (m3/s) through faces `width` metres wide."""
     if axis == 0:
         return face_velocity(q.T, bed.T, depth.T, width, 1).T
+    flow = _face_depth(q, bed, depth)
+    out = np.zeros_like(flow)
+    wet = flow > MIN_FLOW_DEPTH
+    out[wet] = q[wet] / (flow[wet] * width)
+    return np.clip(out, -MAX_SPEED, MAX_SPEED)
+
+
+def _face_depth(q, bed, depth):
+    """Depth of flow through the west-east faces that `q` is given on."""
     if q.shape != (bed.shape[0], bed.shape[1] + 1):
         raise FlowError("A discharge grid is %d x %d; the depth grid is %d x %d."
                         % (q.shape[1], q.shape[0], bed.shape[1], bed.shape[0]))
@@ -160,9 +179,26 @@ def face_velocity(q, bed, depth, width, axis):
     flow[:, 1:-1] = (np.maximum(surface[:, 1:], surface[:, :-1])
                      - np.maximum(bed[:, 1:], bed[:, :-1]))
     flow[:, 0], flow[:, -1] = depth[:, 0], depth[:, -1]
-    out = np.zeros_like(flow)
-    wet = flow > MIN_FLOW_DEPTH
-    out[wet] = q[wet] / (flow[wet] * width)
+    return flow
+
+
+def subgrid_velocity(q, qc, bed, ground, depth, channel_width, width, axis):
+    """Face velocity where a sub-grid channel, `channel_width` wide, may run through cells.
+
+    `q` is the discharge over the floodplain at level `ground`, and `qc` that in the
+    channel, whose bed is at `bed`. `depth` is above the channel bed.
+    """
+    if axis == 0:
+        return subgrid_velocity(q.T, qc.T, bed.T, ground.T, depth.T, channel_width.T,
+                                width, 1).T
+    over = _face_depth(q, ground, np.maximum(bed + depth - ground, 0.0))
+    within = _face_depth(qc, bed, depth)
+    side = np.pad(np.clip(channel_width, 0.0, width), ((0, 0), (1, 1)), mode="edge")
+    share = np.minimum(side[:, 1:], side[:, :-1])
+    area = np.maximum(over, 0.0) * (width - share) + np.maximum(within, 0.0) * share
+    out = np.zeros_like(area)
+    wet = area > MIN_FLOW_DEPTH * width
+    out[wet] = (q + qc)[wet] / area[wet]
     return np.clip(out, -MAX_SPEED, MAX_SPEED)
 
 
@@ -247,14 +283,19 @@ def _fill_along(chain, values):
     return np.interp(chain, [c for c, _ in known], [v for _, v in known])
 
 
-def channel_cells(segments, spec):
+def channel_cells(segments, spec, cut=None):
     """The grid cells of a 1D channel network.
 
-    Returns a dict of arrays, one entry per cell: row, col, bed level, Manning's n and
-    the unit vector downstream (east, south).
+    `cut` marks the cells the model lowered to the channel bed, and each takes the
+    properties of the nearest point on the channel. Without it, they are the cells the
+    channel's line passes through.
+
+    Returns a dict of arrays, one entry per cell: row, col, bed level, Manning's n, the
+    segment's number, the distance along it, the fall of the bed per metre, and the unit
+    vector downstream (east, south).
     """
-    out = {}
-    for points in segments:
+    parts = []
+    for number, points in enumerate(segments):
         chain = np.concatenate([[0.0], np.cumsum(
             [math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(points, points[1:])])])
         bed = _fill_along(chain, [p.bed for p in points])
@@ -262,46 +303,82 @@ def channel_cells(segments, spec):
         if bed is None or chain[-1] <= 0:
             continue
         steps = np.linspace(0.0, chain[-1], int(chain[-1] / spec.cellsize * 4) + 2)
-        xs = np.interp(steps, chain, [p.x for p in points])
-        ys = np.interp(steps, chain, [p.y for p in points])
+        x, y = [p.x for p in points], [p.y for p in points]
         reach = 1.5 * spec.cellsize
-        ex = (np.interp(steps + reach, chain, [p.x for p in points])
-              - np.interp(steps - reach, chain, [p.x for p in points]))
-        ey = (np.interp(steps + reach, chain, [p.y for p in points])
-              - np.interp(steps - reach, chain, [p.y for p in points]))
+        ex = np.interp(steps + reach, chain, x) - np.interp(steps - reach, chain, x)
+        ey = np.interp(steps + reach, chain, y) - np.interp(steps - reach, chain, y)
         size = np.maximum(np.hypot(ex, ey), 1e-9)
-        beds, ns = np.interp(steps, chain, bed), np.interp(steps, chain, n)
-        cols = np.floor((xs - spec.xll) / spec.cellsize).astype(int)
-        rows = spec.nrows - 1 - np.floor((ys - spec.yll) / spec.cellsize).astype(int)
-        for i in range(steps.size):
-            if 0 <= rows[i] < spec.nrows and 0 <= cols[i] < spec.ncols:
-                out.setdefault((rows[i], cols[i]),
-                               (beds[i], ns[i], ex[i] / size[i], -ey[i] / size[i]))
-    if not out:
+        ahead, behind = np.minimum(steps + reach, chain[-1]), np.maximum(steps - reach, 0.0)
+        fall = ((np.interp(behind, chain, bed) - np.interp(ahead, chain, bed))
+                / np.maximum(ahead - behind, 1e-9))
+        parts.append(np.column_stack([
+            spec.nrows - (np.interp(steps, chain, y) - spec.yll) / spec.cellsize,
+            (np.interp(steps, chain, x) - spec.xll) / spec.cellsize,
+            np.interp(steps, chain, bed), np.interp(steps, chain, n),
+            np.full(steps.size, number), steps, fall, ex / size, -ey / size]))
+    if not parts:
         return None
-    cells = np.array(list(out.keys()), dtype=int)
-    data = np.array(list(out.values()), dtype=float)
-    return {"row": cells[:, 0], "col": cells[:, 1], "bed": data[:, 0], "n": data[:, 1],
-            "east": data[:, 2], "south": data[:, 3]}
+    line = np.concatenate(parts)
+    if cut is None:
+        at = np.floor(line[:, :2]).astype(int)
+        inside = ((at >= 0) & (at < (spec.nrows, spec.ncols))).all(axis=1)
+        at, line = at[inside], line[inside]
+        at, first = np.unique(at, axis=0, return_index=True)
+        line = line[first]
+    else:
+        at = np.argwhere(cut)
+        nearest = np.zeros(len(at), dtype=int)
+        for k in range(0, len(at), 512):
+            some = at[k:k + 512] + 0.5
+            nearest[k:k + 512] = np.argmin(
+                (some[:, :1] - line[:, 0]) ** 2 + (some[:, 1:] - line[:, 1]) ** 2, axis=1)
+        line = line[nearest]
+    if not len(at):
+        return None
+    keys = ("bed", "n", "segment", "along", "fall", "east", "south")
+    return dict([("row", at[:, 0]), ("col", at[:, 1])] + list(zip(keys, line[:, 2:].T)))
 
 
-def channel_velocity(u, v, bed, depth, channel, dx, dy):
-    """Fill still channel cells with Manning velocity along the channel, in place."""
+def _trend(x, y, near):
+    """Least-squares gradient of y at each x (sorted), over the points within `near`."""
+    low, high = np.searchsorted(x, x - near), np.searchsorted(x, x + near, side="right")
+
+    def total(a):
+        sums = np.concatenate([[0.0], np.cumsum(a)])
+        return sums[high] - sums[low]
+
+    x, y = x - x.mean(), y - y.mean()
+    count = total(np.ones(x.size))
+    spread = total(x * x) - total(x) ** 2 / count
+    gradient = (total(x * y) - total(x) * total(y) / count) / np.maximum(spread, 1e-9)
+    return np.where(spread > 1e-6, gradient, 0.0)
+
+
+def channel_velocity(u, v, bed, depth, channel, dx, dy, diffusive=False):
+    """Give channel cells their Manning velocity along the channel, in place.
+
+    What the grids hold there is only the flow over the banks. The slope is the bed's,
+    as in the kinematic solver, or for the diffusive one that of the water level along
+    the channel, smoothed over a few cells.
+    """
     r, c = channel["row"], channel["col"]
     h = depth[r, c]
-    still = (np.hypot(u[r, c], v[r, c]) < 1e-3) & (h > MIN_FLOW_DEPTH)
-    if not still.any():
-        return 0
-    mask = np.zeros(depth.shape, dtype=bool)
-    mask[r, c] = h > MIN_FLOW_DEPTH
-    sx, sy = surface_slope(bed, depth, dx, dy, mask, smooth=3)
-    slope = sx[r, c] * channel["east"] + sy[r, c] * channel["south"]
-    speed = np.sign(slope) * np.cbrt(h) ** 2 * np.sqrt(np.abs(slope)) / channel["n"]
-    cap = np.sqrt(GRAVITY * np.maximum(h, 0.0))
-    speed = np.clip(speed, -cap, cap)
-    u[r[still], c[still]] = (speed * channel["east"])[still]
-    v[r[still], c[still]] = (speed * channel["south"])[still]
-    return int(still.sum())
+    done = 0
+    for number in np.unique(channel["segment"]):
+        here = np.flatnonzero((channel["segment"] == number) & (h > MIN_FLOW_DEPTH))
+        if here.size < 2:
+            continue
+        here = here[np.argsort(channel["along"][here], kind="stable")]
+        slope = channel["fall"][here]
+        if diffusive:
+            slope = -_trend(channel["along"][here], (bed[r, c] + h)[here], 4.0 * max(dx, dy))
+        speed = np.sign(slope) * np.cbrt(h[here]) ** 2 * np.sqrt(np.abs(slope)) / channel["n"][here]
+        cap = np.sqrt(GRAVITY * h[here])
+        speed = np.clip(speed, -cap, cap)
+        u[r[here], c[here]] = speed * channel["east"][here]
+        v[r[here], c[here]] = speed * channel["south"][here]
+        done += here.size
+    return done
 
 
 # -- making it fit a browser ------------------------------------------------------
@@ -428,6 +505,10 @@ class Run(object):
         self.series = dict((ext, dict((save_number(p), p) for p in paths))
                            for ext, paths in found["series"].items())
         self.single = found["single"]
+        # the width of flow in sub-grid channels, which is not among the layers to load
+        for path in glob.glob(os.path.join(glob.escape(results_dir),
+                                           glob.escape(resroot) + "-*.Fwidth")):
+            self.series.setdefault(".Fwidth", {})[save_number(path)] = path
         if len(self.series.get(".wd", {})) < 2:
             raise FlowError(
                 "The flow animation needs the saved depth grids (%s-0000.wd, %s-0001.wd, "
@@ -444,6 +525,9 @@ class Run(object):
                 raise FlowError("Could not read %s: %s" % (self.par_path, exc))
             self.deck = os.path.dirname(os.path.abspath(self.par_path))
         self.dem_path = dem_path or self._deck_file("DEMfile")
+        burned = os.path.join(results_dir, resroot + ".dem")    # the terrain as run
+        if not self.dem_path and os.path.exists(burned):
+            self.dem_path = burned
         if not self.dem_path or not os.path.exists(self.dem_path):
             raise FlowError(
                 "The terrain for this run was not found. Give the deck's .par file, or "
@@ -465,16 +549,23 @@ class Run(object):
         self.valid &= bed != np.float32(gridio.NODATA)
         if not self.valid.any():
             raise FlowError("The terrain has no data in it.")
-        self.bed = np.where(self.valid, bed, bed[self.valid].max()).astype(np.float64)
+        self.ground = np.where(self.valid, bed, bed[self.valid].max()).astype(np.float64)
+        self.bed, self.burned = self.ground.copy(), False
+        if os.path.exists(burned):
+            spec, values = read_grid(burned)
+            if gridio.same_grid(self.spec, spec, tol=1e-3):
+                self.bed[self.valid] = values[self.valid]
+                self.burned = True
         self.dx = self.dy = self.spec.cellsize
         if geographic or (self.par is not None and self.par.has("latlong")):
             middle = math.radians(self.spec.yll + 0.5 * self.spec.nrows * self.spec.cellsize)
             self.dx = self.spec.cellsize * 111320.0 * math.cos(middle)
             self.dy = self.spec.cellsize * 110574.0
         self._drop_leftovers()
-        self.source = (VELOCITY if self._paired(".Vx", ".Vy") else
-                       DISCHARGE if self._paired(".Qx", ".Qy") else ESTIMATE)
-        self.manning = self._manning() if self.source == ESTIMATE else None
+        self.subgrid = self._paired(".Qcx", ".Qcy") and self._paired(".Fwidth")
+        self.source = (VELOCITY if self._flowing(".Vx", ".Vy") else
+                       DISCHARGE if self._flowing(".Qx", ".Qy") else ESTIMATE)
+        self.manning = None         # read when it is first needed
         self.channel = self._channel()
         self.numbers = sorted(self.series[".wd"])
         self.end = self._number("sim_time") or self.numbers[-1] * self.saveint
@@ -497,7 +588,11 @@ class Run(object):
         if self.par is None:
             return
         for keyword, pair in (("voutput", (".Vx", ".Vy")), ("qoutput", (".Qx", ".Qy"))):
-            if not self.par.has(keyword) and any([self.series.pop(e, None) for e in pair]):
+            if self.par.has(keyword):
+                continue
+            if keyword == "qoutput":
+                self.series.pop(".Qcx", None)
+            if any([self.series.pop(e, None) for e in pair]):
                 self.notes.append("The %s and %s grids are not used: this deck does not ask "
                                   "for them, so they are from an earlier run." % pair)
 
@@ -511,10 +606,22 @@ class Run(object):
         name = self.par.get(key) if self.par is not None else None
         return os.path.join(self.deck, name) if name else None
 
-    def _paired(self, x, y):
-        """Were both flow grids written at every save? The first save may lack them."""
+    def _paired(self, *exts):
+        """Were these grids written at every save? The first save may lack them."""
         numbers = sorted(self.series[".wd"])[1:]
-        return all(n in self.series.get(ext, {}) for ext in (x, y) for n in numbers)
+        return all(n in self.series.get(ext, {}) for ext in exts for n in numbers)
+
+    def _flowing(self, x, y):
+        """Do these flow grids cover every save, and hold anything but zeros?"""
+        if not self._paired(x, y):
+            return False
+        for n in sorted(self.series[".wd"])[1:]:
+            if any(np.any(g != 0) for g in self.flow_pair(x, y, n)):
+                return True
+        if not self.subgrid:            # there, zeros are what the solver always writes
+            self.notes.append("The %s and %s grids hold nothing but zeros, so they are not "
+                              "used." % (x, y))
+        return False
 
     def _manning(self):
         uniform = self._number("fpfric") or 0.06
@@ -530,12 +637,13 @@ class Run(object):
         if not path or not os.path.exists(path):
             return None
         try:
-            cells = channel_cells(read_river(path), self.spec)
+            cut = np.abs(self.bed - self.ground) > 5e-4 if self.burned else None
+            cells = channel_cells(read_river(path), self.spec, cut)
         except (OSError, RiverError) as exc:
             self.notes.append("The channel network could not be read (%s), so particles may "
                               "stop where they meet the river." % exc)
             return None
-        if cells is not None:
+        if cells is not None and not self.burned:
             self.bed[cells["row"], cells["col"]] = cells["bed"]
         return cells
 
@@ -564,20 +672,42 @@ class Run(object):
             pair = self.flow_pair(".Vx", ".Vy", number)
             if pair is None:
                 return np.zeros(shape), np.zeros(shape)
+            if pair[1].shape == shape:                  # FV1 and DG2: positive is north
+                pair[1] = -pair[1]
             u, v = (to_centres(np.clip(g, -MAX_SPEED, MAX_SPEED), shape, axis)
                     for g, axis in zip(pair, (1, 0)))
         elif self.source == DISCHARGE:
             pair = self.flow_pair(".Qx", ".Qy", number)
             if pair is None:
                 return np.zeros(shape), np.zeros(shape)
-            u = to_centres(face_velocity(pair[0], self.bed, depth, self.dy, 1), shape, 1)
-            v = to_centres(face_velocity(pair[1], self.bed, depth, self.dx, 0), shape, 0)
+            if pair[1].shape == shape:                  # FV1 and DG2: m2/s at the centres
+                deep = np.maximum(depth, MIN_FLOW_DEPTH)
+                u, v = (np.where(depth > MIN_FLOW_DEPTH, np.clip(
+                    g / deep, -MAX_SPEED, MAX_SPEED), 0.0) for g in (pair[0], -pair[1]))
+            else:
+                u, v = self._from_discharge(number, pair, depth)
         else:
+            if self.manning is None:
+                self.manning = self._manning()
             u, v = estimate_velocity(self.bed, depth, self.dx, self.dy, self.manning)
         u, v = np.array(u, dtype=np.float64), np.array(v, dtype=np.float64)
         if self.channel is not None:
-            channel_velocity(u, v, self.bed, depth, self.channel, self.dx, self.dy)
+            channel_velocity(u, v, self.bed, depth, self.channel, self.dx, self.dy,
+                             self.par.has("diffusive"))
         return u, v
+
+    def _from_discharge(self, number, pair, depth):
+        shape, inside = depth.shape, None
+        if self.subgrid:
+            inside = self.flow_pair(".Qcx", ".Qcy", number)
+        if inside is None:
+            faces = [face_velocity(q, self.bed, depth, wide, axis)
+                     for q, wide, axis in zip(pair, (self.dy, self.dx), (1, 0))]
+        else:
+            across = self.grid(self.series[".Fwidth"][number])
+            faces = [subgrid_velocity(q, qc, self.bed, self.ground, depth, across, wide, axis)
+                     for q, qc, wide, axis in zip(pair, inside, (self.dy, self.dx), (1, 0))]
+        return to_centres(faces[0], shape, 1), to_centres(faces[1], shape, 0)
 
     def arrival(self):
         """Seconds to first inundation (`.inittm`, which is in hours), or None."""
