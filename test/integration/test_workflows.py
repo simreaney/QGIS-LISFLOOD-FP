@@ -766,6 +766,70 @@ def test_performance_statistics_by_hand():
     print("  performance: counts and statistics by hand OK")
 
 
+def test_flow_animation_export():
+    """Velocity signs are read as the model writes them, and every source agrees.
+
+    The y axis is the one to watch: rows run north to south, so a file that is read the
+    wrong way up still looks like a flood, with the water running uphill.
+    """
+    import json
+    import re
+    import processing
+    import numpy as np
+    from lisflood_fp.algs.alg_build_model import OUTPUTS
+    from lisflood_fp.core import flow as F
+    work = tempfile.mkdtemp(prefix="lf_it_flow_")
+    n, cs, x0, y0 = 40, 10.0, 400000.0, 300000.0
+    keys = [key for key, _ in OUTPUTS]
+    outputs = [keys.index(k) for k in ("depth", "velocity", "discharge")]
+    # the same valley, falling to the west and then to the south
+    falls = {
+        "west": (lambda xx, yy: 10.0 + xx * 0.05 + abs(yy - n / 2.0) * 0.08,
+                 ["E", str(y0 + 15 * cs), str(y0 + 25 * cs), "QFIX", "20",
+                  "W", str(y0), str(y0 + n * cs), "FREE", ""]),
+        "south": (lambda xx, yy: 10.0 + (n - yy) * 0.05 + abs(xx - n / 2.0) * 0.08,
+                  ["N", str(x0 + 15 * cs), str(x0 + 25 * cs), "QFIX", "20",
+                   "S", str(x0), str(x0 + n * cs), "FREE", ""]),
+    }
+    for way, (builder, edges) in falls.items():
+        dem = _dem(work, n, n, cs, x0, y0, builder, name=way)
+        QgsProject.instance().addMapLayer(dem, False)
+        deck = os.path.join(work, "deck_" + way)
+        processing.run("lisfloodfp:simulate", {
+            "DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+            "MANNING_VALUE": 0.03, "EDGE_BOUNDARIES": edges,
+            "SIM_TIME": 1200, "SAVEINT": 200, "SOLVER": 0, "OUTPUTS": outputs,
+            "OUTPUT": deck})
+        results = os.path.join(deck, "results")
+
+        run = F.Run(results)
+        check(run.source == F.VELOCITY, "the model's own velocities should be used")
+        number = run.numbers[-1]
+        depth = run.depth(number)
+        wet = depth > 0.1
+        check(wet.sum() > 50, "the valley should be flooded")
+        u, v = run.velocity(number, depth)
+        along = -u if way == "west" else v
+        check(np.median(along[wet]) > 0.2, "water should run %s, median %.3f m/s"
+              % (way, np.median(along[wet])))
+        speed = np.hypot(u, v)[wet]
+        for source, closeness in ((F.DISCHARGE, 0.1), (F.ESTIMATE, 0.5)):
+            run.source = source
+            a, b = run.velocity(number, depth)
+            off = np.median(np.hypot(a - u, b - v)[wet]) / np.median(speed)
+            check(off < closeness, "%s: %.0f%% away from the model" % (source, 100 * off))
+
+        page = os.path.join(work, way + ".html")
+        out = processing.run("lisfloodfp:exportflow", {
+            "FOLDER": results, "TITLE": "Falls " + way, "OUTPUT": page})
+        text = open(page, encoding="utf-8").read()
+        meta = json.loads(re.search(r'id="meta">(.*?)</script>', text, re.S).group(1))
+        check(meta["title"] == "Falls " + way and meta["times"][-1] == 1200, meta["times"])
+        check(out["SIZE_MB"] > 0 and out["SOURCE"], out)
+        print("  flow animation: water runs %s, %.1f m/s, three sources agree OK"
+              % (way, np.median(speed)))
+
+
 if __name__ == "__main__":
     app, _provider = _start()
     failures = 0
@@ -777,7 +841,8 @@ if __name__ == "__main__":
                  test_emulator_two_variables, test_forecast_page_export,
                  test_gem15_terrain_builds_a_model, test_gem_rainfall_drives_the_model,
                  test_roughness_multiplier_scales_every_roughness,
-                 test_sensitivity_and_calibration, test_performance_statistics_by_hand):
+                 test_sensitivity_and_calibration, test_performance_statistics_by_hand,
+                 test_flow_animation_export):
         try:
             test()
         except AssertionError as exc:

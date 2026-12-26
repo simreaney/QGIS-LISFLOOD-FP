@@ -145,6 +145,46 @@ def write_river(path, segments, force_tribs=None):
     return path
 
 
+def read_river(path):
+    """Read a .river file as a list of point lists. The inverse of write_river().
+
+    Follows the model's two speculative scans: x and y, then three numbers for the
+    cross-section if all three parse, then a boundary type and its value.
+    """
+    with open(path, "r") as fh:
+        lines = [line.split() for line in fh]
+    lines = [parts for parts in lines if parts]
+    try:
+        count = 1
+        if lines and lines[0][0].lower() == "tribs":
+            count = int(lines.pop(0)[1])
+        segments, at = [], 0
+        for _ in range(count):
+            size = int(lines[at][0])
+            rows = lines[at + 1:at + 1 + size]
+            if len(rows) < size:
+                raise ValueError("a segment is cut short")
+            at += 1 + size
+            points = []
+            for parts in rows:
+                rest, geometry = parts[2:], (None, None, None)
+                try:
+                    geometry = tuple(float(v) for v in rest[:3])
+                    if len(geometry) == 3:
+                        rest = rest[3:]
+                    else:
+                        geometry = (None, None, None)
+                except ValueError:
+                    geometry = (None, None, None)
+                points.append(RiverPoint(
+                    float(parts[0]), float(parts[1]), geometry[0], geometry[1], geometry[2],
+                    rest[0].upper() if rest else None, rest[1] if len(rest) > 1 else None))
+            segments.append(points)
+    except (ValueError, IndexError) as exc:
+        raise RiverError("%s is not a channel file the model could read: %s" % (path, exc))
+    return segments
+
+
 def validate(segments, spec=None, series_names=None):
     """Return a list of problems. Entries prefixed 'WARN ' are advisory."""
     problems = []

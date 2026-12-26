@@ -1,0 +1,818 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{TITLE}}</title>
+<!--
+  Flood animation, written by the LISFLOOD-FP plugin for QGIS. Everything is in this one
+  file: it needs no other file, no server and no internet connection.
+-->
+<style>
+  :root {
+    color-scheme: dark;
+    --sky-1: #22303c; --sky-2: #0b1117; --panel: rgba(16, 23, 30, .80); --solid: #131b23;
+    --ink: #f2f6f8; --ink-2: #b4c1ca; --ink-3: #8fa0ab; --rule: rgba(255, 255, 255, .15);
+    --accent: #63c5e8; --on-accent: #06222d; --area: rgba(99, 197, 232, .28); --hover: rgba(255, 255, 255, .09);
+  }
+  :root[data-sky="light"] {
+    color-scheme: light;
+    --sky-1: #fbfaf6; --sky-2: #d5dde0; --panel: rgba(255, 255, 255, .86); --solid: #ffffff;
+    --ink: #142028; --ink-2: #485761; --ink-3: #5f6e78; --rule: rgba(20, 32, 40, .17);
+    --accent: #0f6f96; --on-accent: #ffffff; --area: rgba(15, 111, 150, .20); --hover: rgba(20, 32, 40, .07);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  body {
+    color: var(--ink); background: radial-gradient(120% 95% at 50% 32%, var(--sky-1), var(--sky-2));
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; object-fit: contain; }
+  #view.held { cursor: grabbing; }
+  #view:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+  .panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px;
+           backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+  button, select, input { font: inherit; color: inherit; }
+  button { appearance: none; border: 1px solid transparent; background: none; border-radius: 8px; cursor: pointer; min-height: 36px; padding: 6px 11px; }
+  button:hover { background: var(--hover); }
+  button[aria-pressed="true"], button[aria-expanded="true"] { background: var(--accent); color: var(--on-accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  #heading { position: fixed; top: max(16px, env(safe-area-inset-top)); left: 18px; max-width: min(48vw, 560px); pointer-events: none; }
+  #heading h1 { margin: 0; font-size: 19px; line-height: 1.25; font-weight: 650; letter-spacing: -.01em; }
+  #clock { font-size: 34px; line-height: 1.15; font-weight: 300; font-variant-numeric: tabular-nums; margin-top: 4px; }
+  #now { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  #tools { position: fixed; top: max(14px, env(safe-area-inset-top)); right: 14px; display: flex; gap: 2px; padding: 4px; }
+
+  #settings { position: fixed; top: 70px; right: 14px; width: 278px; max-height: calc(100% - 206px); overflow-y: auto; padding: 14px 16px; background: var(--solid); z-index: 2; }
+  #settings h2 { margin: 16px 0 6px; font-size: 13px; font-weight: 650; }
+  #settings h2:first-child { margin-top: 0; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; }
+  .row output { color: var(--ink-2); font-variant-numeric: tabular-nums; font-size: 13px; }
+  .slide { display: block; margin: 4px 0 8px; }
+  .slide .row { min-height: 24px; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); height: 26px; margin: 0; }
+  input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--accent); margin: 0; flex: none; }
+  select { background: var(--solid); border: 1px solid var(--rule); border-radius: 7px; padding: 5px 7px; min-height: 34px; }
+  .choice { display: flex; border: 1px solid var(--rule); border-radius: 9px; padding: 2px; margin-bottom: 6px; }
+  .choice button { flex: 1; min-height: 32px; padding: 3px 6px; font-size: 13px; border-radius: 7px; }
+  .hint { color: var(--ink-3); font-size: 12.5px; margin: 0 0 4px; }
+
+  #time { position: fixed; left: 14px; right: 14px; bottom: max(14px, env(safe-area-inset-bottom)); padding: 10px 14px; display: flex; gap: 12px; align-items: center; }
+  #play { width: 46px; height: 46px; padding: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); flex: none; display: grid; place-items: center; }
+  #play:hover { filter: brightness(1.08); }
+  #track { position: relative; flex: 1; min-width: 0; height: 58px; }
+  #track svg { position: absolute; inset: 0 0 14px; width: 100%; height: 44px; overflow: visible; }
+  #track .ends { position: absolute; left: 0; right: 0; bottom: -3px; display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; pointer-events: none; }
+  #needle { position: absolute; top: -3px; height: 48px; width: 2px; margin-left: -1px; background: var(--ink); pointer-events: none; border-radius: 1px; }
+  #needle::after { content: ""; position: absolute; left: -5px; top: -4px; width: 12px; height: 12px; border-radius: 50%; background: var(--ink); }
+  #seek { position: absolute; inset: 0 0 14px; height: 44px; opacity: 0; cursor: pointer; }
+  #seek:focus-visible + #needle { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  #legend { position: fixed; left: 18px; bottom: 110px; width: 216px; padding: 9px 12px 7px; font-size: 12.5px; }
+  #legend .bar { height: 9px; border-radius: 3px; margin: 6px 0 3px; }
+  #legend .ticks { display: flex; justify-content: space-between; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  #legend > div + div { margin-top: 8px; }
+
+  #north { position: fixed; right: 22px; bottom: 110px; width: 40px; height: 40px; pointer-events: none; color: var(--ink-2); }
+  #tip { position: fixed; pointer-events: none; padding: 6px 10px; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; background: var(--solid); border-radius: 8px; z-index: 4; }
+  #tip b { font-weight: 650; }
+  #pin { position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 3px solid var(--ink); background: var(--accent); pointer-events: none; box-shadow: 0 0 0 2px rgba(0, 0, 0, .35); }
+  #place { position: fixed; left: 18px; top: 150px; width: 264px; padding: 11px 14px 9px; background: var(--solid); }
+  #place header { display: flex; justify-content: space-between; align-items: center; }
+  #place h2 { margin: 0; font-size: 14px; font-weight: 650; }
+  #place .figure { margin-top: 6px; }
+  #place .figure .row { min-height: 20px; }
+  #place svg { display: block; width: 100%; height: 48px; overflow: visible; }
+  #place .hint { margin-top: 4px; }
+
+  dialog { border: 1px solid var(--rule); border-radius: 14px; background: var(--solid); color: var(--ink); max-width: 540px; width: calc(100% - 32px); max-height: 84vh; padding: 20px 24px; }
+  dialog::backdrop { background: rgba(0, 0, 0, .5); }
+  dialog h2 { margin: 0 0 10px; font-size: 17px; }
+  dialog h3 { margin: 16px 0 5px; font-size: 14px; }
+  dialog ul { margin: 0; padding-left: 19px; color: var(--ink-2); }
+  dialog li { margin: 3px 0; }
+  dialog .end { margin-top: 16px; text-align: right; }
+  kbd { border: 1px solid var(--rule); border-radius: 4px; padding: 0 5px; font: inherit; font-size: 12.5px; color: var(--ink); }
+
+  #message { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; }
+  #message p { max-width: 460px; margin: 0; font-size: 15px; }
+  #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 116px; padding: 9px 16px; background: var(--solid); max-width: min(520px, calc(100% - 32px)); }
+  .red { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #ef5350; margin-right: 7px; }
+
+  body.bare #tools, body.bare #time, body.bare #legend, body.bare #north, body.bare #settings, body.bare #place, body.bare #pin, body.bare #tip { display: none; }
+
+  @media (max-width: 720px) {
+    #heading { max-width: calc(100% - 36px); top: 62px; }
+    #heading h1 { font-size: 16px; }
+    #clock { font-size: 26px; }
+    #tools { left: 14px; right: 14px; justify-content: space-between; }
+    #picture { text-transform: capitalize; }
+    #tools button { padding: 6px 8px; font-size: 13px; white-space: nowrap; }
+    #chart-text { display: none; }
+    #settings { left: 14px; width: auto; }
+    #place { top: auto; bottom: 106px; left: 14px; right: 14px; width: auto; }
+    #legend { bottom: 106px; }
+    #loop-box { display: none; }
+    .wide { display: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" role="application" aria-label="3D view of the flood. Drag to turn, scroll to zoom, arrow keys to turn."></canvas>
+<div id="message" role="status"><p id="message-text">Unpacking the flood…</p></div>
+<noscript><p style="padding:24px">This page needs JavaScript.</p></noscript>
+
+<div id="app" hidden>
+  <div id="heading">
+    <h1 id="title">{{TITLE}}</h1>
+    <div id="clock"></div>
+    <div id="now"></div>
+  </div>
+
+  <div id="tools" class="panel" role="toolbar" aria-label="Tools">
+    <button type="button" id="open-settings" aria-expanded="false" aria-controls="settings">Display</button>
+    <button type="button" id="reset">Reset<span class="wide"> view</span></button>
+    <button type="button" id="top" class="wide">From above</button>
+    <button type="button" id="picture"><span class="wide">Save </span>image</button>
+    <button type="button" id="record">Record<span class="wide"> video</span></button>
+    <button type="button" id="help">Help</button>
+  </div>
+
+  <div id="settings" class="panel" hidden>
+    <h2 id="w-label">Water colour</h2>
+    <div class="choice" role="group" aria-labelledby="w-label" id="mode">
+      <button type="button" data-mode="natural" aria-pressed="true">Natural</button>
+      <button type="button" data-mode="depth" aria-pressed="false">Depth</button>
+      <button type="button" data-mode="speed" aria-pressed="false">Speed</button>
+    </div>
+    <h2>Particles</h2>
+    <label class="slide"><span class="row">How many <output id="count-out"></output></span>
+      <input type="range" id="count" min="0" max="10" step="1"></label>
+    <label class="slide"><span class="row">Trail length <output id="trail-out"></output></span>
+      <input type="range" id="trail" min="0" max="1" step="0.05"></label>
+    <label class="slide"><span class="row">Drift <output id="drift-out"></output></span>
+      <input type="range" id="drift" min="-2" max="2" step="0.1" value="0"></label>
+    <label class="row">Drift in step with the clock <input type="checkbox" id="locked"></label>
+    <p class="hint" id="locked-hint"></p>
+    <label class="row">Colour trails by speed <input type="checkbox" id="by-speed"></label>
+    <h2>Ground</h2>
+    <label class="row" id="image-row">Draped map <input type="checkbox" id="image" checked></label>
+    <label class="row">Contours <output id="contour-out"></output> <input type="checkbox" id="contours"></label>
+    <label class="slide"><span class="row">Height stretch <output id="rise-out"></output></span>
+      <input type="range" id="rise" min="0" max="10" step="1"></label>
+    <h2>View</h2>
+    <label class="row">Turn slowly <input type="checkbox" id="turn"></label>
+    <label class="row">Light background <input type="checkbox" id="sky"></label>
+  </div>
+
+  <div id="place" class="panel" hidden>
+    <header><h2>At this point</h2><button type="button" id="place-close" aria-label="Close">Close</button></header>
+    <div class="figure"><div class="row">Water depth <output id="place-depth"></output></div><svg id="place-depth-chart" aria-hidden="true"></svg></div>
+    <div class="figure"><div class="row">Speed <output id="place-speed"></output></div><svg id="place-speed-chart" aria-hidden="true"></svg></div>
+    <p class="hint" id="place-note"></p>
+  </div>
+
+  <div id="legend" class="panel" hidden></div>
+  <svg id="north" viewBox="-20 -20 40 40" aria-hidden="true"><g id="north-turn"><path d="M0 -11 L5.5 7 L0 3.5 L-5.5 7 Z" fill="currentColor"/><text y="-13" text-anchor="middle" font-size="9" font-weight="650" fill="currentColor">N</text></g></svg>
+  <div id="pin" hidden></div>
+  <div id="tip" class="panel" hidden></div>
+  <div id="toast" class="panel" role="status" hidden></div>
+
+  <div id="time" class="panel">
+    <button type="button" id="play" aria-label="Play">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path id="play-icon" d=""/></svg>
+    </button>
+    <div id="track">
+      <svg id="chart" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Time in the flood">
+      <div id="needle"></div>
+      <div class="ends"><span id="start-text"></span><span id="chart-text"></span><span id="end-text"></span></div>
+    </div>
+    <label id="loop-box">Plays in
+      <select id="loop"><option value="15">15 s</option><option value="30">30 s</option><option value="45" selected>45 s</option><option value="90">90 s</option><option value="180">3 min</option></select></label>
+  </div>
+
+  <dialog id="help-box" aria-labelledby="help-title">
+    <h2 id="help-title">About this animation</h2>
+    <ul id="about"></ul>
+    <h3>Moving around</h3>
+    <ul>
+      <li>Drag to turn. Scroll or pinch to zoom.</li>
+      <li>Drag with the right button, or with <kbd>Shift</kbd> held, to slide the view.</li>
+      <li>Click the water to follow its depth and speed at that point.</li>
+      <li><kbd>Space</kbd> plays and pauses. <kbd>,</kbd> and <kbd>.</kbd> step between saved results.</li>
+      <li><kbd>H</kbd> hides everything but the flood. Press it again to bring the controls back.</li>
+    </ul>
+    <h3>Credits</h3>
+    <ul id="credits"></ul>
+    <div class="end"><button type="button" id="help-close">Close</button></div>
+  </dialog>
+</div>
+
+<!--FLOW_DATA-->
+<script>/*FLOW_CORE*/</script>
+<script>/*FLOW_VIEW*/</script>
+<script>
+(function () {
+  'use strict';
+  const Core = window.FlowCore, $ = (id) => document.getElementById(id);
+  const DENSITY = [0, 0.15, 0.3, 0.5, 0.75, 1, 1.4, 2, 3, 4.5, 7];
+  const RISES = [1, 1.5, 2, 3, 5, 7, 10, 15, 20, 30, 50];
+  const SPEED = ['#efe6f7', '#b79ad6', '#7a4fb0', '#3d1470'];
+  const TRAIL = ['#ffffff', '#ffe08a', '#ff9a3c', '#e8432e'];
+  const PLAY = 'M4 2 L18 10 L4 18 Z', PAUSE = 'M4 2 H8.4 V18 H4 Z M11.6 2 H16 V18 H11.6 Z';
+  const HOLD = 1.6;                                    // s to rest on the last frame
+  const still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  let meta, flood, view, moment;
+  const state = { t: 0, playing: !still, loop: 45, hold: 0, drift: 0, locked: false, moving: !still,
+                  pin: null, recording: null, turning: false, slow: 0, ratio: 1, dragged: false };
+
+  const text = (id) => { const e = $('blob-' + id); return e ? e.textContent : null; };
+  /** The next round number up, for the top of a scale. */
+  const nice = (v) => { const p = Math.pow(10, Math.floor(Math.log10(v))); return [1, 1.5, 2, 3, 4, 5, 6, 8, 10].find((n) => n >= v / p - 1e-9) * p; };
+  const trim = (v) => String(+v.toPrecision(3));
+  const metres = (v) => (v >= 10 ? v.toFixed(1) : v.toFixed(2)) + ' m';
+  const pace = (v) => v.toFixed(2) + ' m/s';
+
+  function el(tag, attrs, body) {
+    const svg = ['path', 'line', 'circle'].indexOf(tag) >= 0;
+    const node = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+    Object.keys(attrs || {}).forEach((k) => node.setAttribute(k, attrs[k]));
+    if (body !== undefined) node.textContent = body;
+    return node;
+  }
+  function fail(message) {
+    $('app').hidden = true;
+    $('message').hidden = false;
+    $('message-text').textContent = message;
+  }
+  let toastTimer = 0;
+  function toast(message, seconds, red) {
+    clearTimeout(toastTimer);
+    $('toast').textContent = '';
+    if (red) $('toast').appendChild(el('span', { class: 'red' }));
+    $('toast').appendChild(document.createTextNode(message));
+    $('toast').hidden = false;
+    if (seconds) toastTimer = setTimeout(() => { $('toast').hidden = true; }, seconds * 1000);
+  }
+
+  // -- time ------------------------------------------------------------------------
+  const first = () => flood.times[0], total = () => flood.times[flood.times.length - 1] - flood.times[0];
+  function clockText(t) {
+    if (!meta.start) return Core.clock(t, flood.times[flood.times.length - 1]);
+    // the start is the modeller's own clock time, so show it as given, in no time zone
+    return new Date(Date.parse(meta.start + 'Z') + t * 1000).toLocaleString(undefined,
+      { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+  /** A saved per-keyframe number, at the time now. */
+  function between(list) { return list[moment.k] + (list[moment.k + 1] - list[moment.k]) * moment.f; }
+
+  function setTime(t) {
+    state.t = Math.min(Math.max(t, first()), first() + total());
+    const at = flood.locate(state.t);
+    if (moment && moment.k === at.k) moment.set(at.f);
+    else {
+      moment = new Core.Moment(flood, at.k, at.f);
+      if (at.k + 2 < flood.frames) setTimeout(() => view.prepare(at.k + 1), 30);
+    }
+  }
+  function seek(t) { state.hold = 0; setTime(t); state.stale = true; }
+  function setPlaying(on) {
+    if (on && state.t >= first() + total() - 1e-6) { view.particles.reset(); seek(first()); }
+    state.playing = on;
+    if (on) state.moving = true;
+    $('play').setAttribute('aria-label', on ? 'Pause' : 'Play');
+    $('play-icon').setAttribute('d', on ? PAUSE : PLAY);
+  }
+  function step(by) {
+    setPlaying(false);
+    const near = flood.locate(state.t), k = near.f > 0.999 ? near.k + 1 : near.f < 0.001 ? near.k : near.k + 0.5;
+    const to = by > 0 ? Math.floor(k) + 1 : Math.ceil(k) - 1;
+    seek(flood.times[Math.min(Math.max(to, 0), flood.frames - 1)]);
+  }
+
+  /** Seconds of water movement per second of watching. */
+  function driftRate() {
+    if (state.locked) return total() / state.loop;
+    const across = Math.min(view.width(), view.across * 1.3);
+    return across * 0.065 / meta.typical_speed * Math.pow(2, state.drift);
+  }
+
+  // -- the loop --------------------------------------------------------------------
+  let last = 0, painted = 0;
+  function tick(now) {
+    requestAnimationFrame(tick);
+    const gap = (now - last) / 1000;
+    last = now;
+    const dt = Math.min(Math.max(gap, 0), 0.1);
+    fitQuality(gap);
+    advance(dt);
+    paint();
+    if (now - painted > 80 || state.stale) { painted = now; state.stale = false; words(); }
+    if (state.recording) recordFrame();
+  }
+
+  function advance(dt) {
+    const end = first() + total();
+    if (state.playing) {
+      if (state.t >= end) {
+        state.hold += dt;
+        if (state.recording) { if (state.hold > 1) stopRecording(); }
+        else if (state.hold > HOLD) { state.hold = 0; view.particles.reset(); setTime(first()); }
+      } else setTime(state.t + dt * total() / state.loop);
+    }
+    if (state.turning) view.camera.yaw += dt * 0.05;
+    glide(dt);
+    const flows = state.moving && !(state.locked && !state.playing);
+    if (flows) {
+      view.time += dt;
+      view.drift(moment, dt * driftRate(), dt);
+    }
+  }
+
+  function paint() {
+    view.draw(moment, driftRate());
+    if (state.pin) {
+      const p = view.project3(view.world(state.pin.x, state.pin.y, Math.max(flood.ground(state.pin.x, state.pin.y), moment.sample(state.pin.x, state.pin.y)[0])));
+      $('pin').style.left = (p[0] + 1) / 2 * innerWidth + 'px';
+      $('pin').style.top = (1 - p[1]) / 2 * innerHeight + 'px';
+    }
+    $('north-turn').setAttribute('transform', 'rotate(' + (view.camera.yaw * 180 / Math.PI) + ')');
+  }
+
+  /** On a slow machine, give up sharpness first and then particles, never the flood. */
+  function fitQuality(gap) {
+    if (state.recording || document.hidden || gap > 0.5 || window.flowPage.steady) { state.slow = 0; return; }
+    state.slow = gap > 0.038 ? state.slow + 1 : Math.max(state.slow - 1, 0);
+    if (state.slow < 45) return;
+    state.slow = 0;
+    if (state.ratio > 1) { state.ratio = 1; resize(); }
+    else if (view.count > 1024) { state.eased = true; view.setParticles(view.count / 2); }
+    else if (state.ratio > 0.6) { state.ratio = 0.6; resize(); }
+  }
+
+  function resize() {
+    if (state.recording) return;
+    view.canvas.width = Math.max(Math.round(innerWidth * state.ratio), 2);
+    view.canvas.height = Math.max(Math.round(innerHeight * state.ratio), 2);
+  }
+
+  // -- words and charts ------------------------------------------------------------
+  function words() {
+    $('clock').textContent = clockText(state.t);
+    $('now').textContent = Core.area(between(meta.area)) + ' under water';
+    const f = (state.t - first()) / total();
+    $('needle').style.left = f * 100 + '%';
+    $('seek').value = Math.round(f * 1000);
+    $('seek').setAttribute('aria-valuetext', clockText(state.t) + ', ' + $('now').textContent);
+    $('count-out').textContent = view.options.density ? view.particles.active.toLocaleString('en-GB') : 'none';
+    $('drift-out').textContent = '×' + Number(driftRate().toPrecision(2)).toLocaleString('en-GB') + ' real speed';
+    if (state.pin) showPin();
+    if (state.hover) showTip();
+  }
+
+  function linePath(values, top, w, h, close) {
+    const span = total(), x = (k) => ((flood.times[k] - first()) / span * w).toFixed(1);
+    const d = values.map((v, k) => (k ? 'L' : 'M') + x(k) + ' ' + (h - v / top * h).toFixed(1)).join(' ');
+    return close ? d + ' L' + w + ' ' + h + ' L0 ' + h + ' Z' : d;
+  }
+  function drawChart() {
+    const svg = $('chart'), top = Math.max.apply(null, meta.area) || 1;
+    svg.setAttribute('viewBox', '0 0 1000 44');
+    svg.textContent = '';
+    svg.appendChild(el('path', { d: linePath(meta.area, top, 1000, 42, true), fill: 'var(--area)' }));
+    svg.appendChild(el('path', { d: linePath(meta.area, top, 1000, 42), fill: 'none', stroke: 'var(--accent)',
+                                 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' }));
+    $('start-text').textContent = clockText(first());
+    $('end-text').textContent = clockText(first() + total());
+    $('chart-text').textContent = 'Area under water, largest ' + Core.area(top);
+  }
+
+  function legend() {
+    const box = $('legend'), o = view.options;
+    box.textContent = '';
+    const add = (title, stops, top) => {
+      const d = el('div');
+      d.appendChild(el('div', {}, title));
+      const list = stops.map(([v, c]) => c + ' ' + (v / top * 100).toFixed(1) + '%').join(', ');
+      d.appendChild(el('div', { class: 'bar', style: 'background:linear-gradient(90deg,' + list + ')' }));
+      const ticks = el('div', { class: 'ticks' });
+      [0, top / 2, top].forEach((v, k) => ticks.appendChild(el('span', {}, trim(v) + (k === 2 ? '+' : ''))));
+      d.appendChild(ticks);
+      box.appendChild(d);
+    };
+    if (o.mode === 'depth') add('Water depth (m)', state.depthStops, state.depthTop);
+    if (o.mode === 'speed') add('Water speed (m/s)', state.speedStops, state.speedTop);
+    if (o.trailBySpeed) add('Trail speed (m/s)', state.trailStops, state.speedTop);
+    box.hidden = !box.childNodes.length;
+  }
+
+  // -- a point on the map -------------------------------------------------------------
+  function showPin() {
+    const p = state.pin, s = moment.sample(p.x, p.y), wet = s[1] >= meta.min_depth;
+    $('place-depth').textContent = wet ? metres(s[1]) : 'dry';
+    $('place-speed').textContent = wet ? pace(Math.hypot(s[2], s[3])) + ' ' + Core.heading(s[2], s[3]) : '–';
+    const x = (state.t - first()) / total() * 240;
+    ['depth', 'speed'].forEach((k) => { const l = $('place-' + k + '-chart').lastChild; l.setAttribute('x1', x); l.setAttribute('x2', x); });
+  }
+  function setPin(at) {
+    state.pin = at;
+    $('place').hidden = $('pin').hidden = !at;
+    if (!at) return;
+    const h = flood.history(at.x, at.y);
+    [['depth', metres], ['speed', pace]].forEach(([key]) => {
+      const svg = $('place-' + key + '-chart'), top = Math.max.apply(null, h[key]) || 1;
+      svg.setAttribute('viewBox', '0 0 240 48');
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.textContent = '';
+      svg.appendChild(el('path', { d: linePath(h[key], top, 240, 46, true), fill: 'var(--area)' }));
+      svg.appendChild(el('path', { d: linePath(h[key], top, 240, 46), fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }));
+      svg.appendChild(el('line', { y1: 0, y2: 48, stroke: 'var(--ink)', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
+    });
+    const deep = Math.max.apply(null, h.depth), fast = Math.max.apply(null, h.speed);
+    $('place-note').textContent = deep > 0
+      ? 'Deepest ' + metres(deep) + ', fastest ' + pace(fast) + '. Ground ' + flood.ground(at.x, at.y).toFixed(1) + ' m.'
+      : 'This point stays dry. Ground ' + flood.ground(at.x, at.y).toFixed(1) + ' m.';
+    showPin();
+  }
+  function showTip() {
+    const at = view.pick(state.hover.nx, state.hover.ny, moment);
+    if (!at) { $('tip').hidden = true; return; }
+    const s = moment.sample(at.x, at.y), tip = $('tip');
+    tip.textContent = '';
+    if (s[1] >= meta.min_depth) {
+      tip.appendChild(el('b', {}, metres(s[1])));
+      tip.appendChild(document.createTextNode(' deep, ' + pace(Math.hypot(s[2], s[3])) + ' ' + Core.heading(s[2], s[3])));
+    } else tip.textContent = 'Dry, ground ' + flood.ground(at.x, at.y).toFixed(1) + ' m';
+    tip.hidden = false;
+    tip.style.left = Math.min(state.hover.px + 16, innerWidth - tip.offsetWidth - 8) + 'px';
+    tip.style.top = Math.max(state.hover.py - 40, 8) + 'px';
+  }
+
+  // -- camera control ------------------------------------------------------------------
+  const pointers = new Map(), glideBy = { yaw: 0, pitch: 0 };
+  function turn(dx, dy) {
+    const c = view.camera;
+    c.yaw -= dx * 0.0052;
+    c.pitch = Math.min(Math.max(c.pitch + dy * 0.0052, 0.06), Math.PI / 2);
+  }
+  function glide(dt) {
+    if (pointers.size || still) return;
+    if (Math.abs(glideBy.yaw) + Math.abs(glideBy.pitch) < 0.05) return;
+    turn(glideBy.yaw, glideBy.pitch);
+    const f = Math.pow(0.002, dt);
+    glideBy.yaw *= f; glideBy.pitch *= f;
+  }
+  function slide(dx, dy) {
+    const c = view.camera, k = 2 * c.distance * Math.tan(0.279) / innerHeight;
+    const sy = Math.sin(c.yaw), cy = Math.cos(c.yaw), ahead = dy * k / Math.max(Math.sin(c.pitch), 0.35);
+    c.at[0] = Math.min(Math.max(c.at[0] - dx * k * cy - ahead * sy, -1.1), 1.1);
+    c.at[2] = Math.min(Math.max(c.at[2] + dx * k * sy - ahead * cy, -1.1), 1.1);
+    settle();
+  }
+  /** Keep the turning point on the ground, so zooming in gets there. */
+  function settle() {
+    const c = view.camera, x = c.at[0] / (flood.dx * view.unit) + (flood.W - 1) / 2, y = c.at[2] / (flood.dy * view.unit) + (flood.H - 1) / 2;
+    const want = (flood.ground(x, y) - flood.low) * view.up, near = Math.min(Math.max((3 - c.distance) / 2.4, 0), 1);
+    c.at[1] += (want - c.at[1]) * 0.25 * near;
+  }
+  function zoom(factor, px, py) {
+    const c = view.camera, before = c.distance;
+    const closest = 14 * Math.min(flood.dx, flood.dy) * view.unit;
+    c.distance = Math.min(Math.max(c.distance * factor, closest), 9);
+    if (px !== undefined && factor < 1) {
+      const part = 1 - c.distance / before;
+      slide((innerWidth / 2 - px) * part, (innerHeight / 2 - py) * part);
+    } else settle();
+  }
+  function normal(e) { return { nx: e.clientX / innerWidth * 2 - 1, ny: 1 - e.clientY / innerHeight * 2, px: e.clientX, py: e.clientY }; }
+
+  function controls() {
+    const c = view.canvas;
+    c.addEventListener('pointerdown', (e) => {
+      if (state.recording) return;
+      c.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      state.dragged = pointers.size > 1;
+      state.from = { x: e.clientX, y: e.clientY };
+      glideBy.yaw = glideBy.pitch = 0;
+      c.classList.add('held');
+      state.hover = null; $('tip').hidden = true;
+    });
+    c.addEventListener('pointermove', (e) => {
+      const p = pointers.get(e.pointerId);
+      if (!p) { if (e.pointerType === 'mouse' && !state.recording) { state.hover = normal(e); state.stale = true; } return; }
+      const dx = e.clientX - p.x, dy = e.clientY - p.y;
+      if (Math.hypot(e.clientX - state.from.x, e.clientY - state.from.y) > 4) state.dragged = true;
+      if (pointers.size === 1) {
+        if (!state.dragged) return;
+        if (e.shiftKey || (e.buttons & 2)) slide(dx, dy);
+        else { turn(dx, dy); glideBy.yaw = dx * 0.6; glideBy.pitch = dy * 0.6; }
+      } else {
+        const other = Array.from(pointers.entries()).find(([id]) => id !== e.pointerId)[1];
+        const was = Math.hypot(p.x - other.x, p.y - other.y), is = Math.hypot(e.clientX - other.x, e.clientY - other.y);
+        zoom(Math.max(was, 10) / Math.max(is, 10));
+        view.camera.yaw += Math.atan2(e.clientY - other.y, e.clientX - other.x) - Math.atan2(p.y - other.y, p.x - other.x);
+        slide(dx / 2, dy / 2);
+      }
+      p.x = e.clientX; p.y = e.clientY;
+    });
+    const up = (e) => {
+      if (!pointers.delete(e.pointerId)) return;
+      if (!pointers.size) c.classList.remove('held');
+      if (!state.dragged && e.type === 'pointerup' && e.button === 0) {
+        const n = normal(e), at = view.pick(n.nx, n.ny, moment);
+        setPin(at);
+      }
+    };
+    c.addEventListener('pointerup', up);
+    c.addEventListener('pointercancel', up);
+    c.addEventListener('pointerleave', () => { state.hover = null; $('tip').hidden = true; });
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    c.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (state.recording) return;
+      const amount = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 200 : 1);
+      zoom(Math.exp(Math.min(Math.max(amount, -240), 240) * 0.0014), e.clientX, e.clientY);
+    }, { passive: false });
+    window.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || $('help-box').open || state.recording) return;
+      const tag = e.target.tagName, key = e.key;
+      if (key.toLowerCase() === 'h' && tag !== 'SELECT') { document.body.classList.toggle('bare'); return; }
+      if (tag === 'INPUT' || tag === 'SELECT') return;
+      if (key === ' ' && tag !== 'BUTTON') setPlaying(!state.playing);
+      else if (key === ',') step(-1);
+      else if (key === '.') step(1);
+      else if (key === '+' || key === '=') zoom(0.85);
+      else if (key === '-') zoom(1.18);
+      else if (key === 'ArrowLeft') turn(-14, 0);
+      else if (key === 'ArrowRight') turn(14, 0);
+      else if (key === 'ArrowUp') turn(0, 10);
+      else if (key === 'ArrowDown') turn(0, -10);
+      else if (key === 'Escape') setPin(null);
+      else return;
+      e.preventDefault();
+    });
+    window.addEventListener('resize', resize);
+    c.addEventListener('webglcontextlost', (e) => { e.preventDefault(); fail('The graphics card stopped drawing. Reload the page to carry on.'); });
+  }
+
+  // -- settings ------------------------------------------------------------------------
+  function showSettings() {
+    const o = view.options;
+    document.querySelectorAll('#mode button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === o.mode)));
+    $('count').value = DENSITY.indexOf(o.density);
+    $('trail').value = o.trail;
+    $('trail-out').textContent = o.trail > 0 ? (o.trail * 2).toFixed(1) + ' s' : 'none';
+    $('drift').value = state.drift;
+    $('drift').disabled = state.locked;
+    $('locked').checked = state.locked;
+    $('locked-hint').textContent = state.locked
+      ? 'Particles cover the ground real floating debris would.'
+      : 'Particles drift at a speed that is easy to watch.';
+    $('by-speed').checked = o.trailBySpeed;
+    $('contours').checked = o.contours > 0;
+    $('contour-out').textContent = o.contours ? 'every ' + trim(o.contours) + ' m' : '';
+    const r = RISES.reduce((best, v, i) => (Math.abs(v - o.rise) < Math.abs(RISES[best] - o.rise) ? i : best), 0);
+    $('rise').value = r;
+    $('rise-out').textContent = o.rise === 1 ? 'true scale' : '×' + o.rise;
+    $('image').checked = o.image;
+    $('turn').checked = state.turning;
+    legend();
+  }
+  function sky(light) {
+    if (light) document.documentElement.dataset.sky = 'light'; else delete document.documentElement.dataset.sky;
+    view.options.earth = light ? '#8d8272' : '#4a4238';
+    $('sky').checked = light;
+  }
+
+  function wire() {
+    const o = view.options, on = (id, type, f) => $(id).addEventListener(type, f);
+    on('play', 'click', () => setPlaying(!state.playing));
+    on('seek', 'input', () => seek(first() + $('seek').value / 1000 * total()));
+    on('loop', 'change', () => { state.loop = +$('loop').value; });
+    on('open-settings', 'click', () => {
+      const open = $('settings').hidden;
+      $('settings').hidden = !open;
+      $('open-settings').setAttribute('aria-expanded', String(open));
+    });
+    on('reset', 'click', () => view.home());
+    on('top', 'click', () => view.home(0, Math.PI / 2));
+    on('picture', 'click', saveImage);
+    on('record', 'click', () => (state.recording ? stopRecording() : startRecording()));
+    on('help', 'click', () => $('help-box').showModal());
+    on('help-close', 'click', () => $('help-box').close());
+    on('place-close', 'click', () => setPin(null));
+    document.querySelectorAll('#mode button').forEach((b) => b.addEventListener('click', () => { o.mode = b.dataset.mode; showSettings(); }));
+    on('count', 'input', () => {
+      o.density = DENSITY[+$('count').value];
+      if (o.density > 1.4 && view.count < 16384 && !state.eased) view.setParticles(16384);
+      showSettings();
+      state.stale = true;
+    });
+    on('trail', 'input', () => { o.trail = +$('trail').value; showSettings(); });
+    on('drift', 'input', () => { state.drift = +$('drift').value; state.stale = true; });
+    on('locked', 'change', () => { state.locked = $('locked').checked; state.stale = true; showSettings(); });
+    on('by-speed', 'change', () => { o.trailBySpeed = $('by-speed').checked; showSettings(); });
+    on('image', 'change', () => { o.image = $('image').checked; });
+    on('contours', 'change', () => { o.contours = $('contours').checked ? nice((flood.high - flood.low) / 18) : 0; showSettings(); });
+    on('rise', 'input', () => { $('rise-out').textContent = '×' + RISES[+$('rise').value]; });
+    on('rise', 'change', () => { view.setRise(RISES[+$('rise').value]); showSettings(); });
+    on('turn', 'change', () => { state.turning = $('turn').checked; });
+    on('sky', 'change', () => sky($('sky').checked));
+  }
+
+  // -- pictures and video ----------------------------------------------------------------
+  /** The view as it stands, with the title, time and key that the page draws around it. */
+  function compose(canvas, W, H) {
+    if (canvas.width !== W) canvas.width = W;
+    if (canvas.height !== H) canvas.height = H;
+    const g = canvas.getContext('2d'), css = getComputedStyle(document.documentElement), k = H / 1080;
+    const ink = css.getPropertyValue('--ink'), soft = css.getPropertyValue('--ink-2');
+    const back = g.createRadialGradient(W / 2, H * 0.32, 0, W / 2, H * 0.32, Math.max(W * 0.72, H));
+    back.addColorStop(0, css.getPropertyValue('--sky-1').trim());
+    back.addColorStop(1, css.getPropertyValue('--sky-2').trim());
+    g.fillStyle = back;
+    g.fillRect(0, 0, W, H);
+    g.drawImage(view.canvas, 0, 0, W, H);
+    const face = 'system-ui, -apple-system, "Segoe UI", sans-serif', left = 48 * k;
+    g.textBaseline = 'alphabetic';
+    g.fillStyle = ink;
+    g.font = '650 ' + 34 * k + 'px ' + face;
+    g.fillText(meta.title, left, 76 * k, W * 0.7);
+    g.font = '300 ' + 56 * k + 'px ' + face;
+    g.fillText(clockText(state.t), left, 140 * k);
+    g.fillStyle = soft;
+    g.font = 24 * k + 'px ' + face;
+    g.fillText(Core.area(between(meta.area)) + ' under water', left, 176 * k);
+    let y = H - 48 * k;
+    const key = (name, stops, top) => {
+      const wide = 340 * k, fill = g.createLinearGradient(left, 0, left + wide, 0);
+      stops.forEach(([v, c]) => fill.addColorStop(Math.min(v / top, 1), c));
+      g.fillStyle = fill;
+      g.fillRect(left, y - 40 * k, wide, 14 * k);
+      g.fillStyle = soft;
+      g.font = 21 * k + 'px ' + face;
+      g.fillText(name, left, y - 52 * k);
+      [0, top / 2, top].forEach((v, i) => { g.textAlign = ['left', 'center', 'right'][i]; g.fillText(trim(v) + (i === 2 ? '+' : ''), left + wide * i / 2, y - 4 * k); });
+      g.textAlign = 'left';
+      y -= 104 * k;
+    };
+    const o = view.options;
+    if (o.trailBySpeed) key('Trail speed (m/s)', state.trailStops, state.speedTop);
+    if (o.mode === 'depth') key('Water depth (m)', state.depthStops, state.depthTop);
+    if (o.mode === 'speed') key('Water speed (m/s)', state.speedStops, state.speedTop);
+    const notes = ['LISFLOOD-FP'];
+    if (o.rise !== 1) notes.push('heights ×' + o.rise);
+    if (meta.source === 'estimate') notes.push('flow estimated from water slope');
+    if (o.image && view.picture && meta.image_credit) notes.push(meta.image_credit);
+    g.textAlign = 'right';
+    g.fillStyle = soft;
+    g.font = 20 * k + 'px ' + face;
+    g.fillText(notes.join('  |  '), W - left, H - 52 * k, W * 0.66);
+    g.textAlign = 'left';
+    return canvas;
+  }
+  const fileName = (ending) => (meta.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'flood') + ending;
+  function save(blob, name) {
+    const a = el('a', { href: URL.createObjectURL(blob), download: name });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  function atSize(W, H, work) {
+    const c = view.canvas, was = [c.width, c.height];
+    c.width = W; c.height = H;
+    paint();
+    const out = work();
+    c.width = was[0]; c.height = was[1];
+    paint();
+    return out;
+  }
+  function saveImage() {
+    const tall = innerHeight > innerWidth, W = tall ? 1620 : 2880, H = tall ? 2880 : 1620;
+    atSize(W, H, () => compose(document.createElement('canvas'), W, H)).toBlob((b) => {
+      if (b) { save(b, fileName('.png')); toast('Image saved.', 3); } else toast('The image could not be made.', 5);
+    }, 'image/png');
+  }
+
+  function startRecording() {
+    const kinds = ['video/mp4;codecs=avc1.640028', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    const kind = window.MediaRecorder && kinds.find((k) => MediaRecorder.isTypeSupported(k));
+    if (!kind || !HTMLCanvasElement.prototype.captureStream) { toast('This browser cannot record video. Try Chrome, Edge, Firefox or Safari.', 6); return; }
+    const tall = innerHeight > innerWidth, W = tall ? 1080 : 1920, H = tall ? 1920 : 1080, canvas = document.createElement('canvas');
+    setPin(null);
+    state.hover = null; $('tip').hidden = true;
+    view.particles.reset();
+    seek(first());
+    view.canvas.width = W; view.canvas.height = H;
+    paint();
+    compose(canvas, W, H);
+    const stream = canvas.captureStream(30), chunks = [];
+    const recorder = new MediaRecorder(stream, { mimeType: kind, videoBitsPerSecond: 14e6 });
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    recorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const mp4 = kind.indexOf('mp4') > 0;
+      save(new Blob(chunks, { type: kind.split(';')[0] }), fileName(mp4 ? '.mp4' : '.webm'));
+      toast('Video saved to your downloads.', 5);
+    };
+    recorder.onerror = () => { toast('Recording failed.', 6); };
+    state.recording = { recorder, canvas, W, H };
+    recorder.start(1000);
+    setPlaying(true);
+    $('record').textContent = 'Stop';
+    ['picture', 'reset', 'top', 'open-settings', 'play', 'seek', 'loop'].forEach((id) => { $(id).disabled = true; });
+    $('settings').hidden = true;
+    $('open-settings').setAttribute('aria-expanded', 'false');
+    toast('Recording the whole flood, ' + state.loop + ' seconds. Keep this tab in front.', 0, true);
+  }
+  function recordFrame() { const r = state.recording; compose(r.canvas, r.W, r.H); }
+  function stopRecording() {
+    const r = state.recording;
+    if (!r) return;
+    state.recording = null;
+    state.hold = 0;
+    if (r.recorder.state !== 'inactive') r.recorder.stop();
+    $('record').textContent = 'Record';
+    $('record').appendChild(el('span', { class: 'wide' }, ' video'));
+    ['picture', 'reset', 'top', 'open-settings', 'play', 'seek', 'loop'].forEach((id) => { $(id).disabled = false; });
+    resize();
+  }
+
+  // -- start ---------------------------------------------------------------------------
+  function about() {
+    const add = (id, line) => { if (line) $(id).appendChild(el('li', {}, line)); };
+    const g = meta.grid, wide = (m) => (m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m) + ' m');
+    add('about', meta.source_note);
+    if (meta.channel_estimate) add('about', 'Flow in the 1D river channel is estimated from its depth and slope.');
+    add('about', 'The area shown is ' + wide(g.width * g.dx) + ' by ' + wide(g.height * g.dy) + ', drawn with ' + trim(g.dx) + ' m cells' +
+      (g.block > 1 ? ', each the mean of ' + g.block + ' × ' + g.block + ' model cells.' : ', as in the model.'));
+    add('about', 'The model saved ' + flood.frames + ' moments. Between them the water is filled in, with its edge moving in order of when each place gets wet.');
+    add('about', 'Water shallower than ' + trim(meta.min_depth) + ' m is not drawn.');
+    add('about', 'Particles follow the water’s velocity. They start at random, so where they gather says nothing about danger.');
+    add('credits', 'Flood model: LISFLOOD-FP, run through the LISFLOOD-FP plugin for QGIS.');
+    add('credits', meta.image_credit ? 'Draped map: ' + meta.image_credit : '');
+    add('credits', meta.created ? 'Made on ' + meta.created + '.' : '');
+  }
+
+  async function start() {
+    const holder = $('meta');
+    if (!holder) throw new Error('This page has no flood in it. Export it from QGIS with the LISFLOOD-FP plugin.');
+    meta = JSON.parse(holder.textContent);
+    const blobs = {};
+    ['terrain', 'mask', 'depth', 'speed', 'arrival'].forEach((k) => { blobs[k] = text(k); });
+    flood = await Core.Flood.load(meta, blobs);
+    ['terrain', 'mask', 'depth', 'speed', 'arrival'].forEach((k) => { const e = $('blob-' + k); if (e) e.remove(); });
+    state.ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const small = Math.min(innerWidth, innerHeight) < 600;
+    $('view').width = innerWidth * state.ratio;
+    $('view').height = innerHeight * state.ratio;
+    view = new window.FlowView.View($('view'), flood, { particles: small ? 3072 : 6144 });
+    const spread = (colours, top) => colours.map((c, i) => [top * i / (colours.length - 1), c]);
+    state.speedTop = nice(Math.max(meta.umax * 0.8, meta.typical_speed));
+    state.speedStops = spread(SPEED, state.speedTop);
+    state.trailStops = spread(TRAIL, state.speedTop);
+    state.depthTop = nice(meta.dmax * 0.7);
+    // the plugin's own depth colours, cut where this flood stops
+    const all = [[0, meta.depth_classes[0][1]]].concat(meta.depth_classes);
+    state.depthStops = all.filter((s) => s[0] < state.depthTop);
+    const next = all.find((s) => s[0] >= state.depthTop), low = state.depthStops[state.depthStops.length - 1];
+    const f = next ? (state.depthTop - low[0]) / (next[0] - low[0]) : 0;
+    const mix = (a, b) => '#' + [0, 1, 2].map((c) => Math.round(255 * (a[c] + (b[c] - a[c]) * f)).toString(16).padStart(2, '0')).join('');
+    state.depthStops.push([state.depthTop, next ? mix(window.FlowView.hex(low[1]), window.FlowView.hex(next[1])) : low[1]]);
+    view.setRamps(state.depthStops, state.depthTop, state.speedStops, state.trailStops, state.speedTop);
+    const picture = text('image');
+    $('image-row').hidden = !picture;
+    if (picture) {
+      const img = new Image();
+      img.src = picture;
+      await img.decode();
+      view.setPicture(img);
+    }
+    window.flowPage = { flood, view, state, seek, setPlaying, setPin, advance, paint, words, showSettings, sky, compose, steady: false };
+    state.t = first();
+    // with motion turned off, open on the largest flood instead of dry ground
+    setTime(still ? flood.times[meta.area.indexOf(Math.max.apply(null, meta.area))] : first());
+    sky(false);
+    drawChart();
+    about();
+    controls();
+    wire();
+    showSettings();
+    setPlaying(!still);
+    $('message').hidden = true;
+    $('app').hidden = false;
+    if (still) toast('Your device asks for less motion, so nothing moves until you press play.', 7);
+    requestAnimationFrame((now) => { last = now; tick(now); });
+  }
+  start().catch((error) => fail(error.message || String(error)));
+}());
+</script>
+</body>
+</html>
