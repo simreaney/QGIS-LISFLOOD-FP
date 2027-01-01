@@ -33,6 +33,9 @@ changelog=
       speed, a map or aerial photo draped over the terrain, and an image or video
       saved from the page. Uses the model's velocity grids, or its discharge grids, or
       an estimate from the slope of the water
+    - Rainfall: past events are now downloaded from ERA5-Land (9 km, from 1950, with your
+      own free Copernicus key) or ERA5 (25 km, from 1940, no key). This replaces the GEM
+      rainfall download. Both run to about five days ago, so neither gives a forecast
     0.3
     - Sensitivity testing: a new Calibration tab in the panel, and a Processing
       algorithm, that run the model for every combination of a range of roughness

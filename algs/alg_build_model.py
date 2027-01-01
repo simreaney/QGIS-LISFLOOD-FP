@@ -176,7 +176,7 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         add(QgsProcessingParameterFile(
             self.RAIN_FILE,
             self.tr("Rainfall file, used when the table is empty (CSV of time s, mm/hr, "
-                    "e.g. from 'Download GEM rainfall')"),
+                    "e.g. from 'Download ERA5 rainfall')"),
             optional=True, fileFilter="Rainfall (*.csv *.txt);;All files (*)"))
         add(QgsProcessingParameterNumber(
             self.INFILTRATION, self.tr("Infiltration rate (mm/hr, 0 = none)"),
