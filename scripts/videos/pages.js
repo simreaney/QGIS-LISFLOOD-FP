@@ -93,7 +93,7 @@ async function forecast(browser, view, shots) {
       await show('chart-panel'); await shot('page_2_chart.png');
       await page.click('#view-explore');
       await show('controls-panel');
-      await page.click('.leaflet-control-zoom-in');
+      for (let i = 0; i < 2; i++) { await page.click('.leaflet-control-zoom-in'); await page.waitForTimeout(600); }
       for (const rain of [5, 12, 20, 30]) {
         await page.evaluate((v) => { const r = document.getElementById('rain'); r.value = v; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); }, rain);
         await show('map'); await shot(`page_3_explore_${rain}.png`);

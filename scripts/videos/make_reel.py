@@ -70,7 +70,7 @@ film.title_window = (-1.0, -1.0)
 # ── The cover ──────────────────────────────────────────────────────────────
 COVER_END = 3.0
 pictures = C.pictures(os.path.join(style.CARLISLE, "dem.tif"), os.path.join(CAPTURE, "res.max"), CAPTURE,
-                      boxes={"vertical": (0.0, 0.0, 1.0, 0.56)}, area=QgsRectangle(338000, 555000, 342000, 558600),
+                      boxes={"vertical": (0.0, 0.0, 1.0, 0.56)}, area=QgsRectangle(338740, 555540, 340680, 557480),
                       fill=True, water_cell=5, z_factor=2.0)
 film.cover(0.0, COVER_END, Cover("LISFLOOD-FP FOR QGIS", "Terrain\nto flood\nforecast",
                                  "Flood modelling, start to finish, in QGIS",
@@ -93,8 +93,9 @@ def note(title, text, wait, rect=None, lead=0.4):
 start = clock.t
 city, whole = R["city"], R["dem_map"]
 film.state(0, png("00_project"))
-film.camera("vertical", start=(whole[0] + whole[2] * 0.75, centre(whole)[1] + 40, 620),
-            moves=[(start, start + 4.6, (whole[0] + whole[2] * 0.30, centre(whole)[1] + 40, 560))])
+wide = min(620, whole[3] / 1.49)  # the terrain fills the window from top to bottom
+film.camera("vertical", start=(whole[0] + whole[2] * 0.72, centre(whole)[1], wide),
+            moves=[(start, start + 4.6, (whole[0] + whole[2] * 0.33, centre(whole)[1], wide))])
 note("1. Terrain", f"Carlisle and the River Eden, from {TERRAIN}.", 4.6, lead=0.8)
 film.state(clock.t, png("05_panel"), crossfade=0.3)
 cut(film, clock.t - 0.1, None, panel(R["gem15"][1] + 80), 0.6)
@@ -142,7 +143,8 @@ caption(start, f"{INFO['hours']} hours of flood in {took}")
 
 # ── Through time ───────────────────────────────────────────────────────────
 start = clock.t
-wide = R["full_wide"]
+wide = R["canvas_wide"]
+width = min(600, wide[3] / 1.49)
 step = 6.0 / len(TIMELINE)
 ticks = []
 for i, name in enumerate(TIMELINE):
@@ -150,8 +152,8 @@ for i, name in enumerate(TIMELINE):
     minutes = STATES[name]["minutes"]
     ticks.append((start + i * step, f"{int(minutes // 60)} h {int(minutes % 60):02d}"))
 film.ticker(start + 0.2, start + 6.6, "MODEL TIME", ticks)
-cut(film, start - 0.05, None, (wide[0] + wide[2] * 0.72, centre(wide)[1] + 30, 600), 0.1)
-cut(film, start + 0.8, None, (wide[0] + wide[2] * 0.27, centre(wide)[1] + 30, 600), 5.0)
+cut(film, start - 0.05, None, (wide[0] + wide[2] * 0.72, centre(wide)[1], width), 0.1)
+cut(film, start + 0.8, None, (wide[0] + wide[2] * 0.27, centre(wide)[1], width), 5.0)
 clock.wait(6.7)
 caption(start, "Play the flood on your map")
 

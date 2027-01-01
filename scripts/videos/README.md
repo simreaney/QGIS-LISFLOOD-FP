@@ -44,7 +44,8 @@ On Linux, set `LISFLOOD_QGIS_APP` to the folder QGIS is installed under: `/usr`,
 conda environment. The films then use the Inter typeface in place of Helvetica Neue.
 
 The Reel needs the Carlisle terrain (`LISFLOOD_CARLISLE_DEM`, one file or several separated
-by commas, on the British National Grid), and Node.js with Playwright and its Chromium for
+by commas, on the British National Grid: the film uses the Environment Agency's 1 m LIDAR
+Composite DTM), and Node.js with Playwright and its Chromium for
 the web pages. Where unpkg.com cannot be reached, `npm pack leaflet@1.9.4` unpacked in
 `build/leaflet/` stands in for it. Its capture takes about 20 minutes: five calibration
 runs and five training runs, all real.

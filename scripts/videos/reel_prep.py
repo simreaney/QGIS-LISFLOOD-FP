@@ -5,7 +5,7 @@
 The terrain (LISFLOOD_CARLISLE_DEM, one path or several separated by commas) is the
 Environment Agency's LIDAR Composite DTM at 1 m, Open Government Licence v3.0, on the
 British National Grid. Tiles are joined, and trimmed to EXTENT. Any other terrain model
-on the British National Grid works too: GEM-15, say, from the plugin's own download.
+on the British National Grid that covers EXTENT works too.
 
 The Eden comes in across the eastern edge and leaves across the western one. The Caldew
 and the Petteril, which join it in the city, are left out. The hydrograph is made
