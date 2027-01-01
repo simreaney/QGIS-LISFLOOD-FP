@@ -137,7 +137,7 @@ film.badge(t0 + 0.5, t0 + length, mmss(RUN["elapsed"]))
 film.move_cursor(t0, t0 + 0.6, (R["live"][0] + 380, R["live"][1] + 150))
 clock.wait(length)
 minutes = round(RUN["elapsed"] / 60)
-took = f"{minutes} minutes" if minutes > 1 else "a minute"
+took = f"about {minutes} minutes" if minutes > 1 else "about a minute"
 caption(start, f"{INFO['hours']} hours of flood in {took}")
 
 # ── Through time ───────────────────────────────────────────────────────────

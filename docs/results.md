@@ -30,7 +30,7 @@ While the model runs, you see:
 
 Open QGIS's **Temporal Controller** to play the water depth through time.
 
-![The flood through time](images/through-time.gif)
+![The flood through time](images/through-time.webp)
 
 **Dry land is transparent.** The model writes it as `0.000`, which would otherwise draw the whole
 area in blue.

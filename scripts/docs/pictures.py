@@ -1,13 +1,12 @@
-"""Cut the docs' pictures from the Reel's capture: docs/images/*.png and *.gif.
+"""Cut the docs' pictures from the Reel's capture: docs/images/*.png and *.webp.
 
     scripts/videos/run_qgis.sh ../docs/pictures.py [capture folder]
 
 Run drive_reel.py and pages.js (flow, page and docs) first: see scripts/videos/README.md.
-Needs ffmpeg for the animations, and Pillow in QGIS's Python.
+Needs Pillow in QGIS's Python.
 """
 import json
 import os
-import subprocess
 import sys
 
 from PIL import Image, ImageDraw
@@ -61,18 +60,23 @@ def tile(name, source, rect):
     save(image.resize(TILE, Image.LANCZOS), name, TILE[0])
 
 
-def gif(pattern, name, fps_in, fps, width, extra="", colours=128):
-    look = f"{extra}fps={fps},scale={width}:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors={colours}" \
-           ":stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps_in), "-i",
-                    os.path.join(CAPTURE, pattern), "-vf", look, os.path.join(OUT, name + ".gif")], check=True)
+def animate(paths, name, fps, width, rect=None, quality=60):
+    """An animated WebP: GitHub plays them, at a fraction of a GIF's size."""
+    frames = []
+    for path in paths:
+        image = Image.open(path).convert("RGB")
+        if rect:
+            image = crop(image, rect)
+        frames.append(image.resize((width, round(image.height * width / image.width)), Image.LANCZOS))
+    frames[0].save(os.path.join(OUT, name + ".webp"), save_all=True, append_images=frames[1:],
+                   duration=round(1000 / fps), loop=0, quality=quality, method=4)
 
 
 runs = [s["name"] for s in data["states"] if s["name"].startswith("run_")]
 panel, canvas, map_ = R["panel"], R["canvas_panel"], R["gem15_canvas"]
-save(load("05_panel"), "model-tab", 1400)
+save(load("08_edges"), "model-tab", 1400)
 save(crop(load("08_edges"), below(R["boundaries"], R["boundaries"]), 6), "edges", 1000)
-save(crop(load(runs[len(runs) * 2 // 3]), panel), "run-tab", 800)
+save(crop(load(runs[len(runs) * 2 // 3]), panel), "run-tab", 560)
 save(crop(load("20_done"), canvas), "max-depth", 1100)
 save(load("26_flow_done"), "run-done", 1400)
 save(load("50_gem15"), "terrain", 1400)
@@ -81,7 +85,7 @@ save(load("32_cal_done"), "calibration", 1400)
 save(crop(load("33_fraction"), canvas), "fraction", 1000)
 save(load("43_predict_25"), "emulator", 1400)
 save(crop(load("42_emu_table"), R["emu_table"], 8), "emulator-table", 1000)
-save(crop(load("51_toolbox"), R["toolbox"]), "toolbox", 800)
+save(crop(load("51_toolbox"), R["toolbox"][:3] + [400]), "toolbox", 700)
 save(load("build-tool"), "build-tool", 1000)
 
 phones = [load(n) for n in ("page_0_top", "page_1_map", "page_2_chart")]
@@ -93,18 +97,17 @@ for phone in phones:
 save(strip, "forecast-page", 1500)
 
 middle = lambda r, w, h: [r[0] + (r[2] - w) / 2, r[1] + (r[3] - h) / 2, w, h]  # noqa: E731
-tile("tile-model", "08_edges", [panel[0] - 260, R["boundaries"][1] - 20, 780, 488])
+tile("tile-model", "08_edges", [panel[0] - 40, R["boundaries"][1] - 10, 640, 400])
 tile("tile-depth", "20_done", middle(canvas, 860, 538))
 tile("tile-calibration", "32_cal_done", middle(canvas, 860, 538))
 tile("tile-emulator", "43_predict_25", middle(canvas, 860, 538))
-tile("tile-forecast", load("page_1_map"), None)
+tile("tile-forecast", load("page_3_explore_30").crop([40, 0, 1040, 760]), None)
 frames = sorted(os.listdir(os.path.join(CAPTURE, "flow-docs")))
 still = Image.open(os.path.join(CAPTURE, "flow-docs", frames[int(len(frames) * 0.9)])).convert("RGB")
 tile("tile-flow", still.crop([150, 60, 950, 445]), None)
 
-gif("flow-docs/flow_%04d.jpg", "flow", 12, 12, 800)
-x, y, w, h = [round(v * K) for v in R["canvas_wide"]]
-gif("t_%02d.png", "through-time", 9, 9, 800, f"crop={w}:{h}:{x}:{y},", 64)
+animate([os.path.join(CAPTURE, "flow-docs", f) for f in frames], "flow", 12, 800)
+animate([os.path.join(CAPTURE, n + ".png") for n in data["runs"]["timeline"]], "through-time", 9, 800, R["canvas_wide"])
 total = 0
 for name in sorted(os.listdir(OUT)):
     size = os.path.getsize(os.path.join(OUT, name))

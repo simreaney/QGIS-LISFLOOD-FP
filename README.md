@@ -1,6 +1,6 @@
 # LISFLOOD-FP for QGIS
 
-![A flood spreading through Carlisle, in the plugin's 3D flow animation](docs/images/flow.gif)
+![A flood spreading through Carlisle, in the plugin's 3D flow animation](docs/images/flow.webp)
 
 **Model floods without leaving QGIS.** This plugin drives
 [LISFLOOD-FP](https://www.seamlesswave.com/), a 2D flood model. You choose the terrain and the water. The

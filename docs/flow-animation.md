@@ -1,6 +1,6 @@
 # Flow animation
 
-![The flood at Carlisle in 3D, with particles drifting on the water](images/flow.gif)
+![The flood at Carlisle in 3D, with particles drifting on the water](images/flow.webp)
 
 Turn a finished run into a **3D web page**. The flood rises and falls over the terrain. Particles
 drift on the water and leave trails.
