@@ -25,7 +25,7 @@ from capture import (OUT, H, W, build_and_run, canvas, dock, grab_frames, group_
                      main, map_rect, note, open_temporal, plugin_button, popup, rect, rects, run,
                      scroll_to, settle, snap, toolbox, tree_item)
 
-DECK = "/Users/Shared/LISFLOOD-FP demo/appleby"   # on screen, so no home folder
+DECK = style.DECKS + "/appleby"   # on screen, so no home folder
 CELL, SIM_TIME, SAVEINT, OUTFLOW = 5.0, 10800, 300, 40  # 5 m grid, three hours, every five minutes
 
 

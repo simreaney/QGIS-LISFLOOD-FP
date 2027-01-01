@@ -25,7 +25,7 @@ from capture import (OUT, W, H, build_and_run, canvas, dock, grab_frames, group_
                      main, map_rect, note, open_temporal, plugin_button, popup, rect, rects, runs,
                      run, scroll_to, scroll_to_top, settle, snap)
 
-DECK = "/Users/Shared/LISFLOOD-FP demo/axe-rain"   # on screen, so no home folder
+DECK = style.DECKS + "/axe-rain"   # on screen, so no home folder
 STORM = [(0, 0), (5400, 33), (10800, 0)]          # s, mm/hr: 50 mm in three hours
 SIM_TIME, SAVEINT, OUTFLOW = 28800, 900, 60       # eight hours, a grid every 15 minutes
 with open(os.path.join(style.AXE, "outlet.json")) as handle:

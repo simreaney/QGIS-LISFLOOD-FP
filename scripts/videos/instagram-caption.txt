@@ -1,0 +1,16 @@
+From terrain to flood forecast, without leaving QGIS.
+
+The free LISFLOOD-FP plugin now does more:
+
+🌧 Past storms from ERA5-Land and ERA5
+🌊 A 3D web page of your flood, with the water moving
+🎯 Calibration against an observed flood outline
+⚡ An emulator that predicts new flood maps in about a second
+📱 A live surface-water forecast page for any phone
+
+Everything you see is the real plugin running the real model. The flood itself is made up: a demonstration, not a flood map.
+
+Get it: github.com/simreaney/QGIS-LISFLOOD-FP
+
+#QGIS #flooding #hydrology #floodmodelling #GIS #opensource #geography #Carlisle
+Terrain: GEM-15 © Google, CC BY 4.0.

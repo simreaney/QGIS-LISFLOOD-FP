@@ -1,6 +1,6 @@
 """What every capture script shares: grab the real QGIS window, note where things are, pace the script.
 
-Imported by the capture scripts (drive.py, drive_rain.py), which run inside the real QGIS
+Imported by the capture scripts (drive.py, drive_rain.py, drive_reel.py), which run inside the real QGIS
 application under run_app.py. A script is a generator handed to `run`: each `yield` is a
 pause in seconds with QGIS's event loop running meanwhile, so the model's task, the canvas
 and the dialogs keep going. Each state is grabbed at QT_SCALE_FACTOR (4x: enough to zoom 2x
@@ -127,16 +127,16 @@ def popup(combo):
     return container, (x, y + h)
 
 
-def scroll_to(panel, widget, margin=60):
-    """Scroll the plugin panel's Model tab until *widget* shows."""
-    area = panel.tabs.widget(0)
+def scroll_to(panel, widget, margin=60, tab=0):
+    """Scroll the plugin panel's Model tab (or another) until *widget* shows."""
+    area = panel.tabs.widget(tab)
     area.ensureWidgetVisible(widget, 0, margin)
     settle()
 
 
-def scroll_to_top(panel, widget, offset=220):
-    """Scroll the plugin panel's Model tab so *widget* sits *offset* pixels below its top."""
-    area = panel.tabs.widget(0)
+def scroll_to_top(panel, widget, offset=220, tab=0):
+    """Scroll the plugin panel's Model tab (or another) so *widget* sits *offset* pixels below its top."""
+    area = panel.tabs.widget(tab)
     y = widget.mapTo(area.widget(), QPoint(0, 0)).y()
     area.verticalScrollBar().setValue(max(0, y - offset))
     settle()

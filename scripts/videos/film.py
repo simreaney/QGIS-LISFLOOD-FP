@@ -15,7 +15,7 @@ import subprocess
 from dataclasses import dataclass
 
 from qgis.PyQt.QtCore import QPointF, QRectF, Qt
-from qgis.PyQt.QtGui import (QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter,
+from qgis.PyQt.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QImage, QLinearGradient, QPainter,
                              QPen, QPolygonF)
 
 FPS = 30
@@ -27,7 +27,8 @@ INK = QColor("#121a19")
 CARD = QColor("#15201e")
 PAPER = QColor("#f2f5f4")
 MUTED = QColor("#9fb0ac")
-FONT = "Helvetica Neue"
+# Helvetica Neue is macOS's; Inter is the nearest free face to it.
+FONT = next((f for f in ("Helvetica Neue", "Inter") if f in QFontDatabase.families()), "Arial")
 WRAP = int(Qt.TextFlag.TextWordWrap)
 
 
@@ -277,7 +278,8 @@ class Film:
         source = QRectF(x * SCALE, y * SCALE, w * SCALE, h * SCALE)
         current, previous, alpha = self._states_at(t)
         # Most frames hold still: scale the capture once and reuse it until something moves.
-        key = (round(x, 2), round(y, 2), round(w, 2), current[1], previous and previous[1], round(alpha, 3))
+        key = (round(x, 2), round(y, 2), round(w, 2), current[1], current[3].get(fmt.name),
+               previous and (previous[1], previous[3].get(fmt.name)), round(alpha, 3))
         cached = self._stage.get(fmt.name)
         if cached is None or cached[0] != key:
             stage = QImage(fmt.width * fmt.ratio, (fmt.height - fmt.header) * fmt.ratio, QImage.Format.Format_RGB32)

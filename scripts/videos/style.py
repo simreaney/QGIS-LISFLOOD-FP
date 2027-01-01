@@ -1,8 +1,9 @@
 """The films' layers and their map styles."""
 import os
+import sys
 
 from qgis.core import (QgsBilinearRasterResampler, QgsColorRampShader, QgsCoordinateReferenceSystem,
-                       QgsHillshadeRenderer, QgsMarkerSymbol, QgsPalLayerSettings, QgsProject,
+                       QgsFillSymbol, QgsHillshadeRenderer, QgsMarkerSymbol, QgsPalLayerSettings, QgsProject,
                        QgsRasterLayer, QgsRasterShader, QgsRectangle, QgsSingleBandPseudoColorRenderer,
                        QgsTextBufferSettings, QgsTextFormat, QgsVectorLayer,
                        QgsVectorLayerSimpleLabeling)
@@ -10,6 +11,7 @@ from qgis.PyQt.QtGui import QColor, QFont, QPainter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "build", "appleby")  # the walkthrough's: prep_data.py
+CARLISLE = os.path.join(HERE, "build", "carlisle")  # the Reel's: reel_prep.py
 AXE = os.path.join(HERE, "build", "axe")        # the direct-rainfall film's: rain_prep.py
 
 # Appleby: the Eden's floodplain at 119 m up to the hills at 179 m.
@@ -18,6 +20,11 @@ TERRAIN = [(118, "#b3cf8c"), (124, "#c4d796"), (132, "#d8d6a0"), (142, "#d3bf8e"
 # The River Axe runs from 300 m on the chalk and greensand hills to 2 m at its outlet.
 AXE_TERRAIN = [(0, "#b3cf8c"), (25, "#c4d796"), (70, "#d8d6a0"), (130, "#d3bf8e"),
                (190, "#b8a07c"), (250, "#a59b8f"), (310, "#ece8e1")]
+# Carlisle: the Eden's floodplain at 7 m in the west and 18 m in the east, hills to 60 m.
+CARLISLE_TERRAIN = [(4, "#9cc27c"), (10, "#b3cf8c"), (16, "#c9d998"), (22, "#d8d6a0"),
+                    (32, "#d3bf8e"), (45, "#b8a07c"), (60, "#a59b8f")]
+# Where decks go: it shows on screen, so no home folder. The space is deliberate.
+DECKS = "/Users/Shared/LISFLOOD-FP demo" if sys.platform == "darwin" else "/tmp/LISFLOOD-FP demo"
 DEM_NAME = "Appleby DTM (1 m)"
 # The town beside the Eden where the flood spreads: the east bank and the meander.
 TOWN = QgsRectangle(368060, 520180, 368900, 520720)
@@ -66,7 +73,7 @@ def inflow():
     settings = QgsPalLayerSettings()
     settings.fieldName = "name"
     text = QgsTextFormat()
-    font = QFont("Helvetica Neue")
+    font = QFont("Helvetica Neue" if sys.platform == "darwin" else "Inter")
     font.setBold(True)
     text.setFont(font)
     text.setSize(10)
@@ -109,3 +116,19 @@ def load_axe():
     """The direct-rainfall film's project: the River Axe DEM, trimmed at its outlet, and its hillshade."""
     path = os.path.join(AXE, "dem.tif")
     return _add([hillshade(path), dem(path, "River Axe DEM (20 m)", AXE_TERRAIN)])
+
+
+def outline():
+    """The made-up observed extent, for the calibration: a plain dashed line."""
+    layer = QgsVectorLayer(os.path.join(CARLISLE, "outline.gpkg"), "Observed outline (made up)", "ogr")
+    layer.renderer().setSymbol(QgsFillSymbol.createSimple(
+        {"style": "no", "outline_color": "#7a1f4b", "outline_width": "0.5", "outline_style": "dash"}))
+    return layer
+
+
+def load_carlisle(name):
+    """The Reel's project: Carlisle's terrain and the made-up hydrograph, a table."""
+    path = os.path.join(CARLISLE, "dem.tif")
+    table = QgsVectorLayer("file://%s?delimiter=,&detectTypes=yes&geomType=none"
+                           % os.path.join(CARLISLE, "hydrograph.csv"), "Hydrograph (made up)", "delimitedtext")
+    return _add([table, hillshade(path, 2.0), dem(path, name, CARLISLE_TERRAIN)])
