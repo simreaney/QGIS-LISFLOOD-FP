@@ -24,7 +24,7 @@ With no DEM to hand, zoom to your area and press **Download GEM-15 terrain**. Se
 [Terrain](terrain.md).
 
 Set a **cell size** to run on a coarser grid. Halving the cell size makes a run about eight
-times longer: four times the cells, and half the timestep. The example uses 25 m.
+times longer: four times the cells, and half the timestep. The example has 1 m terrain and uses 10 m.
 
 ## 3. Let the water in and out
 
@@ -35,8 +35,8 @@ side of the DEM:
 
 | Edge | From | To | Type | Value / series |
 |---|---|---|---|---|
-| E | 557900 | 558150 | QVAR | eden |
-| W | 558000 | 559100 | FREE | |
+| E | 556860 | 557010 | QVAR | eden |
+| W | 556500 | 557030 | FREE | |
 
 - **From** and **To** are map coordinates along that edge: northings for E and W, eastings for
   N and S.

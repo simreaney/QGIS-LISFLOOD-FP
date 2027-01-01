@@ -3,7 +3,7 @@
     ./run_qgis.sh reel_prep.py [terrain files...]
 
 The terrain (LISFLOOD_CARLISLE_DEM, one path or several separated by commas) is the
-Environment Agency's LIDAR Composite DTM at 2 m, Open Government Licence v3.0, on the
+Environment Agency's LIDAR Composite DTM at 1 m, Open Government Licence v3.0, on the
 British National Grid. Tiles are joined, and trimmed to EXTENT. Any other terrain model
 on the British National Grid works too: GEM-15, say, from the plugin's own download.
 
@@ -23,9 +23,9 @@ from osgeo import gdal
 gdal.UseExceptions()
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "build", "carlisle")
-EXTENT = (336500, 554200, 346000, 559700)  # west, south, east, north
-INFLOW = (557900, 558150)   # northings on the eastern edge: the Eden's channel
-OUTFLOW = (558000, 559100)  # and on the western: the floodplain from bank to bank
+EXTENT = (337900, 555520, 342300, 557500)  # west, south, east, north
+INFLOW = (556860, 557010)   # northings on the eastern edge: the Eden's channel
+OUTFLOW = (556500, 557030)  # and on the western: the floodplain from bank to bank
 PEAK = 900.0  # m3/s
 SHAPE = [(0, .3), (1, .35), (2.5, .7), (4, 1), (7, .9), (11, .5), (15, .25), (18, .15)]  # h, of peak
 SOURCES = sys.argv[1:] or [p for p in os.environ.get("LISFLOOD_CARLISLE_DEM", "").split(",") if p]

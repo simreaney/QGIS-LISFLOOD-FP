@@ -21,8 +21,8 @@ TERRAIN = [(118, "#b3cf8c"), (124, "#c4d796"), (132, "#d8d6a0"), (142, "#d3bf8e"
 AXE_TERRAIN = [(0, "#b3cf8c"), (25, "#c4d796"), (70, "#d8d6a0"), (130, "#d3bf8e"),
                (190, "#b8a07c"), (250, "#a59b8f"), (310, "#ece8e1")]
 # Carlisle: the Eden's floodplain at 7 m in the west and 18 m in the east, hills to 60 m.
-CARLISLE_TERRAIN = [(4, "#9cc27c"), (10, "#b3cf8c"), (16, "#c9d998"), (22, "#d8d6a0"),
-                    (32, "#d3bf8e"), (45, "#b8a07c"), (60, "#a59b8f")]
+CARLISLE_TERRAIN = [(7, "#8fb97a"), (12, "#9cc27c"), (14, "#b3cf8c"), (17, "#c9d998"),
+                    (21, "#d8d6a0"), (28, "#d3bf8e"), (38, "#b8a07c")]
 # Where decks go: it shows on screen, so no home folder. The space is deliberate.
 DECKS = "/Users/Shared/LISFLOOD-FP demo" if sys.platform == "darwin" else "/tmp/LISFLOOD-FP demo"
 DEM_NAME = "Appleby DTM (1 m)"

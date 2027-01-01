@@ -42,4 +42,4 @@ The plugin does not include LISFLOOD-FP. You build it from its own source, which
 model, see the [references](docs/reference.md#references).
 
 The pictures show a demonstration, **not a flood map**. The flood and the observed outline are made up.
-Terrain: GEM-15 © Google, CC BY 4.0.
+Terrain: Environment Agency LIDAR Composite DTM. © Environment Agency copyright and/or database right. Open Government Licence v3.0. Also GEM-15 © Google, CC BY 4.0.

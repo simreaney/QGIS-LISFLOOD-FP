@@ -13,4 +13,4 @@ Everything you see is the real plugin running the real model. The flood itself i
 Get it: github.com/simreaney/QGIS-LISFLOOD-FP
 
 #QGIS #flooding #hydrology #floodmodelling #GIS #opensource #geography #Carlisle
-Terrain: GEM-15 © Google, CC BY 4.0.
+Terrain: Environment Agency LIDAR Composite DTM. © Environment Agency copyright and/or database right. Open Government Licence v3.0.

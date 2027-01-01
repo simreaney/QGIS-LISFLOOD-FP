@@ -26,8 +26,8 @@ from capture import (OUT, W, H, build_and_run, canvas, dock, grab_frames, main, 
                      settle, snap, toolbox)
 
 DECK = style.DECKS + "/carlisle"
-CELL, HOURS, SAVEINT = 25, 18, 900
-CITY = QgsRectangle(337600, 554900, 342600, 558700)
+CELL, HOURS, SAVEINT = 10, 18, 900
+CITY = QgsRectangle(338750, 555540, 340650, 557480)  # the full height, so no white shows
 with open(os.path.join(style.CARLISLE, "info.json")) as handle:
     INFO = json.load(handle)
 LIDAR = INFO["cell"] < 5
@@ -68,9 +68,9 @@ def made_up_outline(dem, table):
     shapes = processing.run("gdal:polygonize", {"INPUT": wet, "BAND": 1, "FIELD": "DN",
                                                 "OUTPUT": "TEMPORARY_OUTPUT"})["OUTPUT"]
     steps = [("native:assignprojection", {"CRS": "EPSG:27700"}), ("native:fixgeometries", {}),
-             ("native:extractbyexpression", {"EXPRESSION": "DN = 1 and $area > 60000"}),
-             ("native:deleteholes", {"MIN_AREA": 15000}),
-             ("native:simplifygeometries", {"METHOD": 0, "TOLERANCE": 30}),
+             ("native:extractbyexpression", {"EXPRESSION": "DN = 1 and $area > 20000"}),
+             ("native:deleteholes", {"MIN_AREA": 5000}),
+             ("native:simplifygeometries", {"METHOD": 0, "TOLERANCE": 12}),
              ("native:smoothgeometry", {"ITERATIONS": 2, "OFFSET": 0.25, "MAX_ANGLE": 180}),
              ("native:fixgeometries", {}), ("native:dissolve", {})]
     for i, (name, extra) in enumerate(steps):

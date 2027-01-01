@@ -49,9 +49,9 @@ import processing
 
 processing.run("lisfloodfp:simulate", {
     "DEM": "carlisle.tif",
-    "CELLSIZE": 25,
-    "EDGE_BOUNDARIES": ["E", "557900", "558150", "QFIX", "900",
-                        "W", "558000", "559100", "FREE", ""],
+    "CELLSIZE": 10,
+    "EDGE_BOUNDARIES": ["E", "556860", "557010", "QFIX", "900",
+                        "W", "556500", "557030", "FREE", ""],
     "SIM_TIME": 6 * 3600,
     "OUTPUT": "carlisle-deck",
 })

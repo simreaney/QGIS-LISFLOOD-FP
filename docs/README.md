@@ -43,4 +43,4 @@ The screenshots show a demonstration model of Carlisle, in north-west England. T
 **hydrograph** and the **observed outline** are made up. Flood defences are not
 represented as such. Do not use these pictures as flood maps of Carlisle.
 
-Terrain: GEM-15 © Google, CC BY 4.0.
+Terrain: Environment Agency LIDAR Composite DTM. © Environment Agency copyright and/or database right. Open Government Licence v3.0. Also GEM-15 © Google, CC BY 4.0.
