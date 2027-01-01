@@ -3,7 +3,7 @@ name=QGIS-LISFLOOD-FP
 qgisMinimumVersion=3.28
 qgisMaximumVersion=4.99
 description=Build, run and map LISFLOOD-FP hydraulic flood inundation models
-version=0.3
+version=0.4
 author=Sim Reaney
 email=sim.reaney@durham.ac.uk
 
@@ -26,7 +26,7 @@ repository=https://github.com/simreaney/QGIS-LISFLOOD-FP
 homepage=https://github.com/simreaney/QGIS-LISFLOOD-FP
 
 changelog=
-    Unreleased
+    0.4
     - Flow animation: export a finished run as a 3D web page, from the Run tab or a new
       Processing algorithm. The flood rises and falls over the terrain, and particles
       drift on the water with trails behind them. Water can be coloured by depth or
