@@ -18,13 +18,14 @@ from qgis.PyQt.QtCore import Qt, QCoreApplication, QDateTime, QUrl
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDockWidget,
                                  QDoubleSpinBox, QFileDialog,
-                                 QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
+                                 QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel,
+                                 QLineEdit, QMessageBox,
                                  QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                                  QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
                                  QVBoxLayout, QWidget)
 
 from ..algs.alg_build_model import OUTPUTS, SOLVERS
-from ..core import openmeteo as OM
+from ..core import reanalysis as RA
 from ..core.runner import RunnerError, probe
 from ..gis import flow_page as FP
 from ..gis import gem15 as G15
@@ -220,44 +221,48 @@ class LisfloodDock(QDockWidget):
         row.addWidget(add); row.addWidget(remove); row.addStretch()
         vbox.addLayout(row)
         form = QFormLayout()
-        self.gem_model = QComboBox()
-        for model, label in OM.MODELS:
-            self.gem_model.addItem(label, model)
-        self.gem_model.setToolTip(self.tr(
-            "GEM, Environment and Climate Change Canada's weather model, through "
-            "Open-Meteo. GEM Global covers the world at 15 km."))
-        form.addRow(self.tr("Forecast"), self.gem_model)
+        self.rain_source = QComboBox()
+        for source, label in RA.SOURCES:
+            self.rain_source.addItem(label, source)
+        self.rain_source.setToolTip(self.tr(
+            "ERA5 is ECMWF's hourly record of past weather, worldwide. ERA5-Land is its "
+            "finer land version, from 1950. Both run to about five days ago."))
+        form.addRow(self.tr("Past rainfall"), self.rain_source)
+        self.cds_key_button = QPushButton()
+        self.cds_key_button.setToolTip(self.tr(
+            "ERA5-Land comes from the Copernicus Climate Data Store, which needs your "
+            "own free key. It is kept in your QGIS profile."))
+        self.cds_key_button.clicked.connect(self._ask_cds_key)
+        form.addRow(self.tr("Copernicus key"), self.cds_key_button)
+        self._rain_form = form
         when = QHBoxLayout()
-        self.gem_now = QCheckBox(self.tr("From now"))
-        self.gem_now.setChecked(True)
-        self.gem_start = QDateTimeEdit()
-        self.gem_start.setTimeSpec(enum_value(Qt, "TimeSpec.UTC", "UTC"))
-        self.gem_start.setDisplayFormat("yyyy-MM-dd HH:00 'UTC'")
-        self.gem_start.setCalendarPopup(True)
-        self.gem_start.setDateTime(QDateTime.currentDateTimeUtc())
-        self.gem_start.setEnabled(False)
-        self.gem_start.setToolTip(self.tr(
-            "An older start re-runs an event with the rain GEM forecast for it."))
-        self.gem_now.toggled.connect(lambda on: self.gem_start.setEnabled(not on))
-        self.gem_hours = QSpinBox()
-        self.gem_hours.setRange(1, 384)
-        self.gem_hours.setValue(48)
-        self.gem_hours.setSuffix(" h")
-        for w in (self.gem_now, self.gem_start, self.gem_hours):
-            when.addWidget(w)
+        newest = QDateTime.fromSecsSinceEpoch(RA.latest()).toUTC()
+        self.rain_start = QDateTimeEdit()
+        self.rain_start.setTimeSpec(enum_value(Qt, "TimeSpec.UTC", "UTC"))
+        self.rain_start.setDisplayFormat("yyyy-MM-dd HH:00 'UTC'")
+        self.rain_start.setCalendarPopup(True)
+        self.rain_start.setMaximumDateTime(newest)
+        self.rain_start.setDateTime(newest.addDays(-2))
+        self.rain_hours = QSpinBox()
+        self.rain_hours.setRange(1, 384)
+        self.rain_hours.setValue(48)
+        self.rain_hours.setSuffix(" h")
+        when.addWidget(self.rain_start); when.addWidget(self.rain_hours)
         form.addRow(self.tr("Start"), when)
         vbox.addLayout(form)
         row = QHBoxLayout()
-        self.gem_button = QPushButton(self.tr("Download rainfall"))
-        self.gem_button.setToolTip(self.tr(
-            "Fills the table with the area's rainfall, averaged over the GEM cells that "
+        self.rain_button = QPushButton(self.tr("Download rainfall"))
+        self.rain_button.setToolTip(self.tr(
+            "Fills the table with the area's rainfall, averaged over the grid cells that "
             "cover the DEM (or the extent, if set), and sets the simulation time to match."))
-        self.gem_button.clicked.connect(self._download_rain)
-        row.addWidget(self.gem_button); row.addStretch()
+        self.rain_button.clicked.connect(self._download_rain)
+        row.addWidget(self.rain_button); row.addStretch()
         vbox.addLayout(row)
-        self.gem_status = QLabel()
-        self.gem_status.setWordWrap(True)
-        vbox.addWidget(self.gem_status)
+        self.rain_status = QLabel()
+        self.rain_status.setWordWrap(True)
+        vbox.addWidget(self.rain_status)
+        self.rain_source.currentIndexChanged.connect(self._rain_source_changed)
+        self._rain_source_changed()
         self._rain_task = None
         outer.addWidget(box)
 
@@ -451,36 +456,63 @@ class LisfloodDock(QDockWidget):
                     level=Qgis.Warning, duration=6)
                 return
             extent, crs = dem.extent(), dem.crs()
-        start = (None if self.gem_now.isChecked()
-                 else self.gem_start.dateTime().toUTC().toSecsSinceEpoch())
-        model, hours = self.gem_model.currentData(), self.gem_hours.value()
+        source, hours = self.rain_source.currentData(), self.rain_hours.value()
+        if source in RA.NEEDS_KEY and not RF.cds_key() and not self._ask_cds_key():
+            return
+        start = self.rain_start.dateTime().toUTC().toSecsSinceEpoch()
         context = QgsProject.instance().transformContext()
 
-        def work(_task):
-            return RF.download(extent, crs, model, start, hours, context)
+        def work(task):
+            return RF.download(extent, crs, source, start, hours, context,
+                               cancelled=task.isCanceled)
 
         self._rain_task = QgsTask.fromFunction(
             self.tr("Downloading rainfall"), work, on_finished=self._rain_downloaded)
-        self.gem_button.setEnabled(False)
-        self.gem_status.setText(self.tr("Downloading %s...") % OM.LABELS[model])
+        self.rain_button.setEnabled(False)
+        self.rain_status.setText(self.tr("Downloading %s...") % RA.LABELS[source])
         QgsApplication.taskManager().addTask(self._rain_task)
+
+    def _rain_source_changed(self, _index=0):
+        """Show the key only for the source that needs it."""
+        needed = self.rain_source.currentData() in RA.NEEDS_KEY
+        self.cds_key_button.setVisible(needed)
+        label = self._rain_form.labelForField(self.cds_key_button)
+        if label is not None:
+            label.setVisible(needed)
+        self.cds_key_button.setText(
+            self.tr("Change key...") if RF.cds_key() else self.tr("Add free key..."))
+
+    def _ask_cds_key(self, _checked=False):
+        """Ask for the user's Copernicus key. Returns whether there is one now."""
+        key, ok = QInputDialog.getText(
+            self, self.tr("Copernicus key"), self.tr(
+                "ERA5-Land needs a free key from the Copernicus Climate Data Store.\n\n"
+                "1. Register and log in at cds.climate.copernicus.eu\n"
+                "2. Accept the licence on the ERA5-Land time-series page\n"
+                "3. Copy the key from your profile page and paste it here\n\n"
+                "It is kept, unencrypted, in your QGIS profile."),
+            enum_value(QLineEdit, "EchoMode.Password", "Password"))
+        if ok:
+            RF.set_cds_key(key)
+        self._rain_source_changed()
+        return bool(ok and RF.cds_key())
 
     def _rain_downloaded(self, exception, result=None):
         self._rain_task = None
-        self.gem_button.setEnabled(True)
+        self.rain_button.setEnabled(True)
         if exception is not None or not result:
             text = str(exception) if exception is not None else self.tr("No rainfall came back.")
-            self.gem_status.setText(text)
+            self.rain_status.setText(text)
             self.iface.messageBar().pushMessage("LISFLOOD-FP", text, level=Qgis.Warning,
                                                 duration=8)
             return
         self.fill_rain(result["times"], result["rates"])
         self.sim_time.setValue(result["hours"] * 3600.0)
-        self.gem_status.setText(" ".join(
+        self.rain_status.setText(" ".join(
             [RF.describe(result)] + result["notes"] +
             [self.tr("The table now holds it, with time 0 at the start; the simulation "
                      "time is set to %g s.") % (result["hours"] * 3600.0),
-             self.tr("Data: Open-Meteo.com (CC BY 4.0).")]))
+             RA.CREDITS[result["source"]] + "."]))
 
     def fill_rain(self, times, rates):
         """Replace the rainfall table's rows."""

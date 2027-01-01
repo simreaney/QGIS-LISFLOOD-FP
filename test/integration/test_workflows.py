@@ -5,6 +5,8 @@ End-to-end workflow tests. These need a real QGIS and a built LISFLOOD-FP binary
     PYTHONPATH="$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins" \
     /Applications/QGIS.app/Contents/MacOS/bin/python3 test/integration/test_workflows.py
 
+On Linux, set QGIS_PREFIX_PATH to the folder that holds QGIS's bin and share.
+
 They exist because the unit tests cannot catch the failure mode that matters most:
 LISFLOOD-FP applies wrong units and wrong timings without complaining. The only
 reliable check is to ask for a known discharge and read back what the model reports.
@@ -19,7 +21,7 @@ from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsFeature,
                        QgsVectorLayer)
 from qgis.PyQt.QtCore import QVariant
 
-QGIS_PREFIX = "/Applications/QGIS.app/Contents/MacOS"
+QGIS_PREFIX = os.environ.get("QGIS_PREFIX_PATH", "/Applications/QGIS.app/Contents/MacOS")
 
 
 def check(condition, message="check failed"):
@@ -35,6 +37,7 @@ def _start():
     app.initQgis()
     sys.path.append(os.path.join(QGIS_PREFIX, "..", "Resources", "python", "plugins"))
     sys.path.append("/Applications/QGIS.app/Contents/Resources/python/plugins")
+    sys.path.append(os.path.join(QGIS_PREFIX, "share", "qgis", "python", "plugins"))    # Linux
     from processing.core.Processing import Processing
     Processing.initialize()
     from lisflood_fp.provider import LisfloodProvider
@@ -473,48 +476,137 @@ def test_gem15_terrain_builds_a_model():
           "deck built OK" % res2["GAP_PERCENT"])
 
 
-def test_gem_rainfall_drives_the_model():
-    """GEM rainfall for the model area, downloaded and written into a deck."""
+def test_era5_rainfall_drives_the_model():
+    """Storm Desmond from ERA5, and from ERA5-Land given a key, written into a deck."""
     import processing
     from qgis.PyQt.QtCore import QDate, QDateTime, QTime, Qt
     from lisflood_fp.core import bc as BC
-    work = tempfile.mkdtemp(prefix="lf_it_gem_")
+    from lisflood_fp.gis import rainfall as RF
+    work = tempfile.mkdtemp(prefix="lf_it_era5_")
     dem = _valley(work, n=20)
-    ext = dem.extent()
-    area = "%f,%f,%f,%f [EPSG:27700]" % (ext.xMinimum(), ext.xMaximum(),
-                                         ext.yMinimum(), ext.yMaximum())
-    csv = os.path.join(work, "gem.csv")
+    area = "329000,331000,514000,516000 [EPSG:27700]"          # Borrowdale, Cumbria
     utc = getattr(Qt, "UTC", None) or Qt.TimeSpec.UTC
+    totals = {}
+    for index, source in enumerate(("ERA5-Land", "ERA5")):
+        if source == "ERA5-Land" and not RF.cds_key():
+            print("  ERA5-Land rainfall: skipped, no Copernicus key")
+            continue
+        csv = os.path.join(work, "%s.csv" % source)
+        try:
+            res = processing.run("lisfloodfp:downloadrainfall", {
+                "EXTENT": area, "SOURCE": index, "HOURS": 36,
+                "START": QDateTime(QDate(2015, 12, 4), QTime(18, 0), utc), "OUTPUT": csv})
+        except Exception as exc:
+            if "Could not reach" in str(exc):
+                print("  %s rainfall: skipped, no network (%s)" % (source, exc))
+                continue
+            raise
+        check(res["START_UTC"] == "2015-12-04 18:00 UTC", res)
+        check(res["HOURS_DOWNLOADED"] == 36 and res["SIM_TIME"] == 129600, res)
+        series = BC.read_rain_file(csv)
+        check(series.values[-1] == 0 and series.times[-1] == 129600,
+              "the rain stops at the end of the download: %r" % (series.times[-3:],))
+        check(abs(max(series.values) - res["PEAK_MM_HR"]) < 1e-6, res)
+        # one of England's wettest days on record: wrong units or running totals would
+        # put this far outside the range
+        check(40 < res["TOTAL_MM"] < 400 and res["PEAK_MM_HR"] < 30, res)
+        totals[source] = res["TOTAL_MM"]
+        deck = os.path.join(work, "deck-" + source)
+        processing.run("lisfloodfp:buildmodel", {
+            "DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+            "MANNING_VALUE": 0.03, "AUTO_OUTFLOW": True, "SIM_TIME": res["SIM_TIME"],
+            "RAIN_FILE": csv, "OUTPUT": deck})
+        written = BC.read_timeseries(os.path.join(deck, "rain.txt"))
+        check(written.times == series.times and written.values == series.values,
+              "the deck's rainfall is the download")
+        print("  %s rainfall: Storm Desmond %.1f mm (peak %.1f mm/hr) into the deck OK"
+              % (source, res["TOTAL_MM"], res["PEAK_MM_HR"]))
+    if len(totals) == 2:
+        ratio = totals["ERA5-Land"] / totals["ERA5"]
+        check(0.5 < ratio < 2.0, "ERA5-Land's rain is ERA5's, on a finer grid: %r" % totals)
+
+
+def test_rainfall_services_through_a_stand_in():
+    """The whole download against a local server that answers as the two services do."""
+    import io
+    import json
+    import threading
+    import zipfile
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.parse import parse_qs, urlparse
+    from qgis.core import QgsRectangle
+    from lisflood_fp.core import reanalysis as RA
+    from lisflood_fp.gis import rainfall as RF
+    start, seen = RA.parse_start("2015-12-05 00:00"), {"jobs": [], "looks": 0}
+
+    class Service(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, body, status=200):
+            body = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            inputs = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["inputs"]
+            key = self.headers.get("PRIVATE-TOKEN")
+            if key != "good":
+                return self._send(*(({"title": "required licences not accepted"}, 403)
+                                    if key == "unlicensed" else
+                                    ({"title": "Authentication failed"}, 401)))
+            seen["jobs"].append(inputs)
+            self._send({"jobID": "job%d" % (len(seen["jobs"]) - 1), "status": "accepted"}, 201)
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            base = "http://127.0.0.1:%d" % self.server.server_port
+            if url.path == "/open-meteo":
+                n = len(parse_qs(url.query)["latitude"][0].split(","))
+                hours = [start + 3600 * k for k in range(49)]
+                return self._send([{"latitude": 54.9, "longitude": -2.9, "hourly": {
+                    "time": hours, "precipitation": [0.5 * (k % 4) for k in range(49)]}}] * n)
+            if url.path.startswith("/file/"):
+                packed = io.BytesIO()
+                rain = 0.001 * (1 + int(url.path.rsplit("/", 1)[1]))      # m, by job
+                with zipfile.ZipFile(packed, "w") as archive:
+                    archive.writestr("rain.csv", "valid_time,tp,latitude,longitude\n" + "".join(
+                        "2015-12-05 %02d:00:00,%g,54.9,-2.9\n" % (h, rain) for h in range(24)))
+                return self._send(packed.getvalue())
+            job = url.path.split("/jobs/job")[1].split("/")[0]
+            if url.path.endswith("/results"):
+                return self._send({"asset": {"value": {"href": "%s/file/%s" % (base, job)}}})
+            seen["looks"] += 1
+            self._send({"status": "successful" if seen["looks"] > 2 else "running"})
+
+    server = HTTPServer(("127.0.0.1", 0), Service)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base, saved = "http://127.0.0.1:%d" % server.server_port, (RA.CDS_URL, RA.OPEN_METEO_URL)
+    RA.CDS_URL, RA.OPEN_METEO_URL = base, base + "/open-meteo"
+    wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
     try:
-        res = processing.run("lisfloodfp:downloadrainfall", {
-            "EXTENT": area, "START": QDateTime(QDate(2024, 1, 2), QTime(0, 0), utc),
-            "HOURS": 24, "OUTPUT": csv})
-    except Exception as exc:
-        if "reach Open-Meteo" in str(exc):
-            print("  GEM rainfall: skipped, no network (%s)" % exc)
-            return
-        raise
-    check(res["START_UTC"] == "2024-01-02 00:00 UTC", res)
-    check(res["HOURS_DOWNLOADED"] == 24 and res["SIM_TIME"] == 86400 and res["CELLS"] >= 1, res)
-    series = BC.read_rain_file(csv)
-    check(series.values[-1] == 0 and series.times[-1] == 86400,
-          "the rain stops at the end of the download: %r" % (series.times[-3:],))
-    check(abs(max(series.values) - res["PEAK_MM_HR"]) < 1e-6, res)
-
-    deck = os.path.join(work, "deck")
-    processing.run("lisfloodfp:buildmodel", {
-        "DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"), "MANNING_VALUE": 0.03,
-        "AUTO_OUTFLOW": True, "SIM_TIME": res["SIM_TIME"], "RAIN_FILE": csv, "OUTPUT": deck})
-    written = BC.read_timeseries(os.path.join(deck, "rain.txt"))
-    check(written.times == series.times and written.values == series.values,
-          "the deck's rainfall is the download")
-
-    now = processing.run("lisfloodfp:downloadrainfall", {
-        "EXTENT": area, "HOURS": 6, "OUTPUT": os.path.join(work, "now.csv")})
-    check(now["HOURS_DOWNLOADED"] == 6, now)
-    print("  GEM rainfall: 2 Jan 2024 %.1f mm (peak %.1f mm/hr) over %d cell(s) into the "
-          "deck; next 6 h %.1f mm OK" % (res["TOTAL_MM"], res["PEAK_MM_HR"], res["CELLS"],
-                                         now["TOTAL_MM"]))
+        box = QgsRectangle(-2.95, 54.85, -2.75, 54.95)           # two cells, equal shares
+        land = RF.download(box, wgs84, "era5_land", start, 12, key="good")
+        check(len(seen["jobs"]) == land["cells"] == 2, (seen["jobs"], land["cells"]))
+        check(land["values"] == [1.5] * 12, "1 mm and 2 mm average 1.5: %r" % land["values"])
+        era5 = RF.download(box, wgs84, "era5", start, 4)
+        check(era5["values"] == [0.5, 1.0, 1.5, 0.0], "hours end at their time: %r" % era5)
+        for key, words in (("bad", "did not accept the key"), ("unlicensed", "licence")):
+            try:
+                RF.download(box, wgs84, "era5_land", start, 12, key=key)
+                check(False, "a refusal must be raised")
+            except RA.RainfallError as exc:
+                check(words in str(exc), str(exc))
+        try:
+            RF.download(box, wgs84, "era5_land", start, 12, key="good", cancelled=lambda: True)
+        except RA.RainfallError as exc:
+            check("Cancelled" in str(exc), str(exc))
+    finally:
+        RA.CDS_URL, RA.OPEN_METEO_URL = saved
+        server.shutdown()
+    print("  rainfall services: both answered by a stand-in, refusals explained OK")
 
 
 def _page_data(folder):
@@ -874,7 +966,8 @@ if __name__ == "__main__":
                  test_emulator_trains_and_predicts,
                  test_emulator_rainfall_without_a_profile_is_constant,
                  test_emulator_two_variables, test_forecast_page_export,
-                 test_gem15_terrain_builds_a_model, test_gem_rainfall_drives_the_model,
+                 test_gem15_terrain_builds_a_model, test_era5_rainfall_drives_the_model,
+                 test_rainfall_services_through_a_stand_in,
                  test_roughness_multiplier_scales_every_roughness,
                  test_sensitivity_and_calibration, test_performance_statistics_by_hand,
                  test_flow_animation_export):

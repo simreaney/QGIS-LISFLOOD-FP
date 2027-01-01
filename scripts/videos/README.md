@@ -1,7 +1,12 @@
 # LISFLOOD-FP for QGIS: the films
 
-Silent, captioned films of the plugin, each in two formats: 16:9 in 4K for YouTube
-(`out/landscape/`) and 9:16 at 1080 × 1920 for Instagram Reels (`out/vertical/`).
+Silent, captioned films of the plugin: 16:9 in 4K for YouTube (`out/landscape/`) and
+9:16 at 1080 × 1920 for Instagram Reels (`out/vertical/`).
+
+- **The Reel** (`lisflood-fp-reel.mp4`, 9:16 only): the whole plugin in about a minute and a
+  half, on Carlisle and the River Eden. It shows ERA5 rainfall, the 3D flow animation,
+  calibration, the emulator and the forecast web page. The flood and the observed outline
+  are made up, and the film says so. `instagram-caption.txt` is its caption.
 
 - **The walkthrough** (`lisflood-fp-for-qgis-walkthrough.mp4`): the whole plugin, from
   building LISFLOOD-FP to the Processing tools, on a 1 m DTM of Appleby-in-Westmorland
@@ -32,7 +37,18 @@ highlights, captions, callouts, the run-time badge and the cards. The compositor
 ```sh
 ./make_video.sh          # the walkthrough
 ./make_video.sh rain     # direct rainfall
+./make_video.sh reel     # the Instagram Reel, and the docs' pictures
 ```
+
+On Linux, set `LISFLOOD_QGIS_APP` to the folder QGIS is installed under: `/usr`, or a
+conda environment. The films then use the Inter typeface in place of Helvetica Neue.
+
+The Reel needs the Carlisle terrain (`LISFLOOD_CARLISLE_DEM`, one file or several separated
+by commas, on the British National Grid: the film uses the Environment Agency's 1 m LIDAR
+Composite DTM), and Node.js with Playwright and its Chromium for
+the web pages. Where unpkg.com cannot be reached, `npm pack leaflet@1.9.4` unpacked in
+`build/leaflet/` stands in for it. Its capture takes about 20 minutes: five calibration
+runs and five training runs, all real.
 
 It needs QGIS 4 (`LISFLOOD_QGIS_APP`, default `/Applications/QGIS-master-6ece892.app`,
 a 4.3 build), a built LISFLOOD-FP, ffmpeg with libx264, and a `python3` with Pillow for
@@ -48,14 +64,19 @@ takes longer.
 |---|---|
 | `prep_data.py` | The walkthrough's data: the Appleby DTM as a GeoTIFF, and the inflow point on the Eden. |
 | `rain_prep.py` | The River Axe DEM, trimmed so its outlet is on its southern edge. |
+| `reel_prep.py` | The Reel's data: Carlisle's terrain and a made-up hydrograph. |
 | `style.py` | The demo layers and their map styles. |
 | `run_app.py` | Starts QGIS offscreen with the throwaway profile. |
 | `capture.py` | What the capture scripts share: grabbing the window, noting where controls are, pacing. |
 | `drive.py` | Drives QGIS and the plugin for the walkthrough; writes `build/capture/`. |
 | `drive_rain.py` | The same for direct rainfall; writes `build/capture-rain/`. |
+| `drive_reel.py` | The same for the Reel; writes `build/capture-reel/`. |
+| `pages.js` | Films the flow animation and the forecast page in Chromium, for the Reel and the docs. |
 | `film.py` | Lays out and renders a film: camera, cursor, notes, captions, cards, opening slide. |
 | `make_film.py` | The walkthrough's timeline; renders both formats. |
 | `make_rain_film.py` | The direct-rainfall timeline; renders both formats and the thumbnails. |
+| `make_reel.py` | The Reel's timeline; renders 9:16 and its cover. |
+| `../docs/pictures.py` | Cuts the docs' pictures from the Reel's capture. |
 | `cover.py` | The opening slides' pictures: each run's maximum depth, drawn by QGIS. |
 | `run_qgis.sh` | Runs a script in QGIS's own Python (GDAL, PROJ, PyQt). |
 | `youtube-description.txt` | The walkthrough's YouTube description, chapters included. Update the chapters if the timeline changes. |
@@ -72,7 +93,10 @@ takes longer.
   their title as well as their object name.
 - **Respect screen DPI is off** in the throwaway profile. Offscreen, QGIS invents a
   physical DPI (25 at 4x) and every map symbol shrinks.
-- **The decks are written to `/Users/Shared/LISFLOOD-FP demo/`**, a short path with
+- **The flow animation is stepped**, one frame at a time, by `pages.js`. So it films
+  smoothly even without a graphics card.
+- **The decks are written to `/Users/Shared/LISFLOOD-FP demo/`** (`/tmp/LISFLOOD-FP demo/`
+  on Linux), a short path with
   no home folder in it, since it shows on screen. The space is deliberate: the plugin
   should cope with it, and does. `make_video.sh` deletes each deck once its capture is
   done; the rainfall film's is several hundred megabytes.
