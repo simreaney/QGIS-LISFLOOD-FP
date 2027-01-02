@@ -38,6 +38,23 @@ OUTPUTS = [
     ("discharge", "Discharge (.Qx/.Qy)"),
     ("hazard", "Hazard grids"),
 ]
+#: the flood feature layers and their fields: (parameter, label, geometry,
+#: ((parameter, label, usual field name), ...)). The panel is built from this too.
+FEATURE_INPUTS = (
+    ("WALLS", "Flood walls and banks (lines)", "line", (
+        ("WALL_HEIGHT", "Wall height field (m above ground)", "height"),)),
+    ("PONDS", "Ponds and basins (polygons)", "polygon", (
+        ("POND_DEPTH", "Pond depth field (m below ground)", "depth"),
+        ("POND_BUND", "Pond bund height field (m, optional)", "bund"),
+        ("POND_WATER", "Pond starting water depth field (m, optional)", "water"))),
+    ("LEAKY_DAMS", "Leaky dams (lines across the stream)", "line", (
+        ("LEAKY_HEIGHT", "Leaky dam height field (m above stream bed)", "height"),
+        ("LEAKY_GAP", "Gap under the dam field (m, optional: 0)", "gap"),
+        ("LEAKY_OPEN", "Open share of the dam field (%, optional: 10)", "leak"))),
+    ("AREAS", "SuDS and land-use areas (polygons)", "polygon", (
+        ("AREA_MANNING", "Area Manning's n field", "manning"),
+        ("AREA_INFIL", "Area infiltration field (mm/hr)", "infil"))),
+)
 UNITS = ["seconds", "minutes", "hours", "days"]
 
 
@@ -222,26 +239,9 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             self.RIVER_BED_DN, self.tr("Bed elevation field, downstream end (m)"),
             parentLayerParameterName=self.RIVER, optional=True, defaultValue="bed_dn"))
 
-        for layer, label, kind, fields in (
-            (self.WALLS, "Flood walls and banks (lines)", QgsProcessing.TypeVectorLine, (
-                (self.WALL_HEIGHT, "Wall height field (m above ground)", "height"),)),
-            (self.PONDS, "Ponds and basins (polygons)", QgsProcessing.TypeVectorPolygon, (
-                (self.POND_DEPTH, "Pond depth field (m below ground)", "depth"),
-                (self.POND_BUND, "Pond bund height field (m, optional)", "bund"),
-                (self.POND_WATER, "Pond starting water depth field (m, optional)",
-                 "water"))),
-            (self.LEAKY_DAMS, "Leaky dams (lines across the stream)",
-             QgsProcessing.TypeVectorLine, (
-                 (self.LEAKY_HEIGHT, "Leaky dam height field (m above stream bed)",
-                  "height"),
-                 (self.LEAKY_GAP, "Gap under the dam field (m, optional: 0)", "gap"),
-                 (self.LEAKY_OPEN, "Open share of the dam field (%, optional: 10)",
-                  "leak"))),
-            (self.AREAS, "SuDS and land-use areas (polygons)",
-             QgsProcessing.TypeVectorPolygon, (
-                 (self.AREA_MANNING, "Area Manning's n field", "manning"),
-                 (self.AREA_INFIL, "Area infiltration field (mm/hr)", "infil"))),
-        ):
+        for layer, label, kind, fields in FEATURE_INPUTS:
+            kind = (QgsProcessing.TypeVectorLine if kind == "line"
+                    else QgsProcessing.TypeVectorPolygon)
             add(QgsProcessingParameterFeatureSource(
                 layer, self.tr(label), types=[kind], optional=True))
             for name, text, default in fields:

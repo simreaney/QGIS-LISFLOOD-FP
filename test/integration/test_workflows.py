@@ -17,8 +17,8 @@ import sys
 import tempfile
 
 from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsFeature,
-                       QgsField, QgsGeometry, QgsPointXY, QgsProject, QgsRasterLayer,
-                       QgsVectorLayer)
+                       QgsField, QgsGeometry, QgsPointXY, QgsProcessingFeedback,
+                       QgsProject, QgsRasterLayer, QgsVectorLayer)
 from qgis.PyQt.QtCore import QVariant
 
 QGIS_PREFIX = os.environ.get("QGIS_PREFIX_PATH", "/Applications/QGIS.app/Contents/MacOS")
@@ -278,6 +278,20 @@ def _layer(kind, fields, rows, epsg=27700):
     return layer
 
 
+class _Log(QgsProcessingFeedback):
+    """Keeps the messages an algorithm sends."""
+
+    def __init__(self):
+        super(_Log, self).__init__()
+        self.messages = []
+
+    def pushInfo(self, info):
+        self.messages.append(info)
+
+    def pushWarning(self, warning):
+        self.messages.append(warning)
+
+
 def _flume(work, slope=0.0, banks=None, nx=40, ny=9, cs=10.0):
     """A flume falling to the east, at the origin of the British grid."""
     import numpy as np
@@ -437,6 +451,37 @@ def test_areas_change_infiltration_and_roughness():
           % (lost, expected))
 
 
+def test_awkward_geometries():
+    """Self-crossing outlines, 3D multi-part lines, and features off the model."""
+    import processing
+    from lisflood_fp.core.gridio import GridSpec
+    from lisflood_fp.gis.features import coverage, read_ground
+    work = tempfile.mkdtemp(prefix="lf_it_awkward_")
+    base = dict(_flume(work), SIM_TIME=100)
+    walls = _layer("MultiLineStringZ", ["height"], [
+        ("MULTILINESTRING Z((100 -5 9, 100 42 9), (100 58 9, 100 95 9))", 1.0),
+        ("MULTILINESTRING Z((9000 0 1, 9000 90 1))", 1.0)])
+    bow_tie = "POLYGON((200 20, 240 60, 240 20, 200 60, 200 20))"
+    share = coverage(QgsGeometry.fromWkt(bow_tie), GridSpec(40, 9, 0.0, 0.0, 10.0, -9999.0))
+    check(abs(share.coverage.sum() - 8.0) < 1e-6, "the bow tie is 800 m2: %g cells"
+          % share.coverage.sum())
+    _refused("invalid geometry", **dict(
+        base, PONDS=_layer("Polygon", ["depth"], [(bow_tie, 1.0)])))
+    ponds = _layer("Polygon", ["depth"], [
+        ("POLYGON((200 20, 240 20, 240 40, 200 40, 200 20))", 1.0), ("POLYGON((9000 0, 9050 0, 9050 50, 9000 0))", 1.0)])
+    log, deck = _Log(), os.path.join(work, "deck")
+    processing.run("lisfloodfp:buildmodel", dict(
+        base, WALLS=walls, PONDS=ponds, OUTPUT=deck), feedback=log)
+    dug = 10.0 - read_ground(os.path.join(deck, "dem.asc"))
+    check(abs(dug.sum() * 100 - 800.0) < 1.0, "800 m2, 1 m deep: %g"
+          % (dug.sum() * 100))
+    with open(os.path.join(deck, "structures.weir")) as fh:
+        check(sum(" E " in line for line in fh) >= 7, "both parts of the wall are needed")
+    text = " ".join(log.messages)
+    check("Wall outside" in text and "Pond 2 is outside" in text, text)
+    print("  awkward geometries: read, refused, or left out with a warning OK")
+
+
 def test_features_are_refused_where_the_model_would_lose_them():
     from lisflood_fp.algs.alg_build_model import SOLVERS
     solver = {key: i for i, (key, _) in enumerate(SOLVERS)}
@@ -466,7 +511,68 @@ def test_features_are_refused_where_the_model_would_lose_them():
     area = _layer("Polygon", ["infil"], [("POLYGON((0 0, 50 0, 50 50, 0 0))", 10.0)])
     _refused("channel network", **dict(base, RIVER=rivers, AREAS=area))
     _refused("Acceleration", **dict(base, AREAS=area, SOLVER=solver["adaptoff"]))
+
+    # a wall across the river keeps its floodplain faces and lets the channel through
+    import processing
+    log, deck = _Log(), os.path.join(work, "river")
+    processing.run("lisfloodfp:buildmodel", dict(base, RIVER=rivers, WALLS=wall, OUTPUT=deck),
+                   feedback=log)
+    rows = open(os.path.join(deck, "structures.weir")).read().splitlines()
+    check(rows[0] == "8" and not any(r.split()[1] == "45.000000" for r in rows[1:]),
+          "the wall should be open at the channel: %s" % rows)
     print("  flood features: refused wherever the model would drop them OK")
+
+
+def test_compare_with_and_without_features():
+    """Empty layers change nothing; dams slow the stream; the 'before' run has neither."""
+    import csv
+    import numpy as np
+    import processing
+    from osgeo import gdal
+    work = tempfile.mkdtemp(prefix="lf_it_compare_")
+    base = _flume(work, slope=0.005, banks=1.0, nx=60)
+    base.pop("OUTPUTS")
+    base.update({"SIM_TIME": 3000, "STAGE_POINTS": _stage_points((595, 45)),
+                 "EDGE_BOUNDARIES": ["W", "40", "50", "QFIX", "1.0",
+                                     "E", "0", "90", "FREE", ""]})
+
+    def table(folder):
+        with open(os.path.join(folder, "comparison.csv")) as fh:
+            return {r["measure"]: r for r in csv.DictReader(fh)}
+
+    empty = _layer("LineString", ["height"], [])
+    same = os.path.join(work, "same")
+    out = processing.run("lisfloodfp:comparefeatures",
+                         dict(base, LEAKY_DAMS=empty, FOLDER=same))
+    check(out["RUNS_COMPLETED"] == 2)
+    check(all(float(r["change"] or 0) == 0 for r in table(same).values()), str(table(same)))
+    change = gdal.Open(out["CHANGE"]).ReadAsArray()
+    check(np.nanmax(np.abs(change)) == 0 and np.isfinite(change).any())
+
+    dams = _layer("LineString", ["height"], [
+        ("LINESTRING(%d 22, %d 68)" % (x, x), 0.8) for x in (200, 300, 400)])
+    pond = _layer("Polygon", ["depth", "water"], [
+        ("POLYGON((100 10, 130 10, 130 30, 100 30, 100 10))", 1.0, 1.0)])
+    area = _layer("Polygon", ["infil"], [("POLYGON((0 0, 600 0, 600 90, 0 90, 0 0))", 5.0)])
+    folder = os.path.join(work, "features")
+    asked = dict(base, LEAKY_DAMS=dams, PONDS=pond, AREAS=area, FOLDER=folder)
+    out = processing.run("lisfloodfp:comparefeatures", asked)
+    rows = table(folder)
+    check(float(rows["Most water in the model"]["change"]) > 500, str(rows))
+    check(float(rows["Peak outflow"]["change"]) < 0, str(rows))
+    without, with_ = (open(os.path.join(folder, "runs", r, "model.par")).read()
+                      for r in ("without", "with"))
+    check("SGC_enable" in without and "weirfile" not in without and "weirfile" in with_,
+          "both runs must use the same solver")
+    change = gdal.Open(out["CHANGE"]).ReadAsArray()
+    check(np.isnan(change[6:8, 10:13]).all(), "pond cells should have no value")
+    check(change[4, 19] > 0.1, "deeper behind a dam")
+
+    log = _Log()
+    processing.run("lisfloodfp:comparefeatures", asked, feedback=log)
+    check(sum("Reused" in m for m in log.messages) == 2, "unchanged runs were not reused")
+    print("  compare: no change for empty layers; dams and a pond hold %s m3 more OK"
+          % rows["Most water in the model"]["change"])
 
 
 def _valley(work, n=40, cs=10.0, x0=400000.0, y0=300000.0):
@@ -1178,7 +1284,9 @@ if __name__ == "__main__":
                  test_wall_holds_then_overtops, test_pond_on_a_slope_keeps_its_volume,
                  test_leaky_dam_backs_the_stream_up,
                  test_areas_change_infiltration_and_roughness,
+                 test_awkward_geometries,
                  test_features_are_refused_where_the_model_would_lose_them,
+                 test_compare_with_and_without_features,
                  test_emulator_trains_and_predicts,
                  test_emulator_rainfall_without_a_profile_is_constant,
                  test_emulator_two_variables, test_forecast_page_export,

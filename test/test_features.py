@@ -190,6 +190,10 @@ def test_leaky_dam_edges():
     # no openings: a wall
     weirs = F.leaky_weirs(one, 1.0, 0.0, 0.0, 10.0, ground, 10.0)
     check(weirs[0].crest == 6.0 and weirs[0].width == 10.0)
+    check(not F.lacks_crest(weirs, ground), "a solid dam has its crest")
+    check(F.lacks_crest(F.leaky_weirs(one, 1.0, 0.0, 10.0, 10.0, ground, 10.0), ground))
+    two = one + [F.Face("x", 5, 9)]
+    check(not F.lacks_crest(F.leaky_weirs(two, 1.0, 0.0, 10.0, 20.0, ground, 10.0), ground))
     check("gap" in raises(F.leaky_weirs, one, 1.0, 1.0, 10.0, 10.0, ground, 10.0))
     check("percent" in raises(F.leaky_weirs, one, 1.0, 0.0, 110.0, 10.0, ground, 10.0))
     check("height" in raises(F.leaky_weirs, one, None, 0.0, 10.0, 10.0, ground, 10.0))

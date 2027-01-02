@@ -283,6 +283,17 @@ def leaky_weirs(faces, height, gap, leak, length, ground, cellsize, feature=None
     return out
 
 
+def lacks_crest(weirs, ground):
+    """True when a leaky dam is all slot, with no face left to carry its crest.
+
+    Water above the dam then still has only the slot to pass through, which is too
+    narrow: with the water a quarter of the dam's height over the top, it carries
+    between half and four fifths of the flow it should.
+    """
+    return bool(weirs) and all(
+        w.crest <= face_ground(w.face, ground) + 1e-6 for w in weirs)
+
+
 # -- one structure per face ---------------------------------------------------------------
 def merge(groups):
     """Resolve faces claimed twice. Returns (sorted weirs, number of clashes).

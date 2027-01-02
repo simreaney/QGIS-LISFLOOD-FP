@@ -72,6 +72,9 @@ def coverage(geom, spec):
     cs = spec.cellsize
     extent = QgsRectangle(spec.xll, spec.yll, spec.xll + spec.ncols * cs,
                           spec.yll + spec.nrows * cs)
+    if not geom.isGeosValid():
+        # Processing stops at an outline that crosses itself, unless told not to check
+        geom = geom.makeValid()
     clipped = geom.intersection(QgsGeometry.fromRect(extent))
     area = clipped.area() if not clipped.isEmpty() else 0.0
     if not area > 0:
@@ -183,7 +186,7 @@ class FloodFeatures(object):
     # -- walls and leaky dams ----------------------------------------------------
     def barriers(self, ground, spec, feedback):
         """Weirs for the walls and leaky dams, one list for each feature."""
-        groups = []
+        groups, no_crest = [], []
         for items, label, build in (
                 (self.walls, "Wall", self._wall), (self.dams, "Leaky dam", self._dam)):
             faces, outside, short, crests = 0, [], [], []
@@ -197,6 +200,8 @@ class FloodFeatures(object):
                 if not weirs:
                     outside.append(item.id)
                     continue
+                if items is self.dams and F.lacks_crest(weirs, ground):
+                    no_crest.append(item.id)
                 if moved or item.geom.length() < spec.cellsize:
                     short.append(item.id)
                 faces += len(weirs)
@@ -214,6 +219,11 @@ class FloodFeatures(object):
                 feedback.pushInfo("%ss: %d, on %d cell faces, crests from %.2f to %.2f m."
                                   % (label, len(items) - len(outside), faces, min(crests),
                                      max(crests)))
+        if no_crest:
+            feedback.pushWarning(
+                "Leaky dam on a single cell side: %s. One slot has to stand for the whole "
+                "dam, so too little water passes once the dam is overtopped. Cells half the "
+                "width of the stream or smaller avoid this." % _ids(no_crest))
         return groups
 
     @staticmethod

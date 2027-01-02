@@ -8,6 +8,7 @@ from qgis.PyQt.QtGui import QIcon
 
 from .algs.alg_build_binary import BuildBinaryAlgorithm
 from .algs.alg_build_model import BuildModelAlgorithm
+from .algs.alg_compare import CompareFeaturesAlgorithm
 from .algs.alg_download_gem15 import DownloadGem15Algorithm
 from .algs.alg_download_rain import DownloadRainfallAlgorithm
 from .algs.alg_emulator_fit import FitEmulatorAlgorithm
@@ -39,7 +40,7 @@ class LisfloodProvider(QgsProcessingProvider):
     def loadAlgorithms(self):
         for cls in (BuildModelAlgorithm, DownloadGem15Algorithm, DownloadRainfallAlgorithm,
                     RunModelAlgorithm,
-                    SimulateAlgorithm,
+                    SimulateAlgorithm, CompareFeaturesAlgorithm,
                     LoadResultsAlgorithm, ExportFlowAnimationAlgorithm,
                     BuildBinaryAlgorithm, TrainEmulatorAlgorithm,
                     FitEmulatorAlgorithm, PredictEmulatorAlgorithm,
