@@ -451,6 +451,178 @@ def test_areas_change_infiltration_and_roughness():
           % (lost, expected))
 
 
+def test_culverts_and_flap_valves():
+    """A flap valve passes water one way; a flow control passes its design flow."""
+    import numpy as np
+    import processing
+    work = tempfile.mkdtemp(prefix="lf_it_culvert_")
+    base = _flume(work, nx=20)
+    base["WALLS"] = _layer("LineString", ["height"], [("LINESTRING(100 -5, 100 95)", 2.0)])
+    sides = {}
+    for side, wet in (("inlet", lambda xx: xx < 10), ("outlet", lambda xx: xx >= 10)):
+        sides[side] = _dem(work, 20, 9, 10.0, 0.0, 0.0,
+                           lambda xx, yy: np.where(wet(xx), 1.0, 0.0), name=side)
+        QgsProject.instance().addMapLayer(sides[side], False)
+    # 4 m long: on the grid, both ends lie next to the wall
+    flap = _layer("LineString", ["width", "height", "flap"],
+                  [("LINESTRING(98 45, 102 45)", 1.0, 1.0, 1)])
+    for path, extra in (("plain", ""), ("subgrid", "SGC_enable")):
+        for side, start in sides.items():
+            deck = os.path.join(work, path + side)
+            processing.run("lisfloodfp:simulate", dict(
+                base, CULVERTS=flap, START_DEPTH=start, SIM_TIME=3000, EXTRA_PAR=extra,
+                OUTPUT=deck, STAGE_POINTS=_stage_points((45, 45), (155, 45))))
+            west, east = _stage(deck)
+            if side == "inlet":
+                check(east > 0.2 and west < 0.8, "%s: the valve should open: %g, %g"
+                      % (path, west, east))
+            else:
+                check(west == 0.0 and abs(east - 1.0) < 0.002, "%s: it should stay shut: "
+                      "%g, %g" % (path, west, east))
+            check(abs(float(_mass(deck)[-1][5]) - 9000.0) < 1.0, "water was lost")
+
+    _refused("Roe", **dict(base, CULVERTS=flap, SIM_TIME=100, SOLVER=4))
+
+    # the check layer shows which way the valve opens
+    from lisflood_fp.gis.loader import load_structures
+    faces = load_structures(os.path.join(work, "plaininlet", "structures.geojson"))
+    ways = [f["one_way"] for f in faces.getFeatures() if f["type"] == "culvert"]
+    check(ways == ["E"] and faces.labelsEnabled(), str(ways))
+    QgsProject.instance().removeMapLayer(faces.id())
+
+    # a flow control, fed nine tenths of its design flow
+    deck = os.path.join(work, "control")
+    processing.run("lisfloodfp:simulate", dict(
+        base, CULVERTS=_layer("LineString", ["flow"], [("LINESTRING(85 45, 115 45)", 1.0)]),
+        SIM_TIME=120000, OUTPUT=deck, STAGE_POINTS=_stage_points((45, 45)),
+        EDGE_BOUNDARIES=["W", "0", "90", "QFIX", "0.9", "E", "0", "90", "FREE", ""]))
+    up, theory = _stage(deck)[0], 2.0 * 0.9 ** (2 / 3.0)
+    check(abs(up - theory) < 0.02, "0.9 m3/s stands %.3f m deep, not %.3f" % (up, theory))
+    print("  culverts: flap valve opens one way only; 1 m3/s control right (%.3f m, "
+          "theory %.3f) OK" % (up, theory))
+
+
+def test_culvert_through_a_bank_and_into_a_channel():
+    import numpy as np
+    import processing
+    work = tempfile.mkdtemp(prefix="lf_it_bank_")
+    # a bank 30 m wide and 3 m high in the terrain itself, 1 m of water behind it
+    dem = _dem(work, 20, 9, 10.0, 0.0, 0.0,
+               lambda xx, yy: np.where((xx >= 8) & (xx < 11), 13.0, 10.0))
+    start = _dem(work, 20, 9, 10.0, 0.0, 0.0, lambda xx, yy: np.where(xx < 8, 1.0, 0.0),
+                 name="start")
+    for layer in (dem, start):
+        QgsProject.instance().addMapLayer(layer, False)
+    base = {"DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+            "MANNING_VALUE": 0.03, "SOLVER": 0, "OUTPUTS": [0], "START_DEPTH": start,
+            "SIM_TIME": 6000}
+    pipe = _layer("LineString", ["width"], [("LINESTRING(65 45, 125 45)", 1.5)])
+    left = {}
+    for name, extra in (("blocked", {}), ("open", {"CULVERTS": pipe})):
+        deck = os.path.join(work, name)
+        processing.run("lisfloodfp:simulate", dict(
+            base, OUTPUT=deck, EDGE_BOUNDARIES=["E", "0", "90", "FREE", ""], **extra))
+        left[name] = float(_mass(deck)[-1][5])
+    check(abs(left["blocked"] - 7200.0) < 1.0 and left["open"] < 5000.0, str(left))
+
+    # an outfall with a flap, from behind a wall into a 1D river
+    rivers = QgsVectorLayer("LineString?crs=EPSG:27700&field=width:double&field=manning:double"
+                            "&field=bed_up:double&field=bed_dn:double&field=bc_up:string"
+                            "&field=up_value:string&field=bc_dn:string", "river", "memory")
+    f = QgsFeature(rivers.fields())
+    f.setGeometry(QgsGeometry.fromWkt("LINESTRING(155 85, 155 5)"))
+    f.setAttributes([8.0, 0.03, 8.0, 7.9, "QFIX", "1.0", "FREE"])
+    rivers.dataProvider().addFeature(f)
+    QgsProject.instance().addMapLayer(rivers, False)
+    flat = _dem(work, 20, 9, 10.0, 0.0, 0.0, lambda xx, yy: 10.0 + 0.0 * xx, name="flat")
+    QgsProject.instance().addMapLayer(flat, False)
+    river = dict(base, DEM=flat, RIVER=rivers, RIVER_BC_UP_VALUE="up_value",
+                 WALLS=_layer("LineString", ["height"], [("LINESTRING(150 -5, 150 95)", 2.0)]))
+    for name, extra in (("dry side", {}), ("outfall", {"CULVERTS": _layer(
+            "LineString", ["width", "flap"], [("LINESTRING(145 45, 155 45)", 1.5, 1)])})):
+        deck = os.path.join(work, name.replace(" ", ""))
+        processing.run("lisfloodfp:simulate", dict(
+            river, OUTPUT=deck, STAGE_POINTS=_stage_points((45, 45)), **extra))
+        left[name] = _stage(deck)[0]
+    check(left["outfall"] < 0.7 * left["dry side"], str(left))
+    along = _layer("LineString", ["width"], [("LINESTRING(155 75, 155 25)", 1.0)])
+    _refused("1D channel", **dict(river, CULVERTS=along, WALLS=_layer(
+        "LineString", ["height"], [("LINESTRING(5 50, 195 50)", 1.0)])))
+    print("  culverts: through a 30 m bank, %.0f of 7200 m3 left; outfall to a river, "
+          "%.2f m left of %.2f OK" % (left["open"], left["outfall"], left["dry side"]))
+
+
+def test_spillway_and_gap():
+    """Water leaves over the low section, at the depth the weir equation gives."""
+    import processing
+    from lisflood_fp.core import features as F
+    work = tempfile.mkdtemp(prefix="lf_it_spill_")
+    base = _flume(work, nx=20)
+    base.update({"WALLS": _layer("LineString", ["height"], [("LINESTRING(100 -5, 100 95)", 2.0)]),
+                 "EDGE_BOUNDARIES": ["W", "0", "90", "QFIX", "2.0", "E", "0", "90", "FREE", ""],
+                 "STAGE_POINTS": _stage_points((45, 45))})
+    depths = []
+    for height in (0.5, 0.0):
+        # drawn 3 m off the wall
+        low = _layer("LineString", ["height"], [("LINESTRING(103 30, 103 50)", height)])
+        deck = os.path.join(work, "h%g" % height)
+        processing.run("lisfloodfp:simulate", dict(
+            base, SPILLWAYS=low, SIM_TIME=15000, OUTPUT=deck))
+        depths.append(_stage(deck)[0])
+    theory = 0.5 + (2.0 / (F.WEIR_COEFFICIENT * 20.0)) ** (2 / 3.0)
+    check(abs(depths[0] - theory) < 0.01, "%.3f m, not %.3f" % (depths[0], theory))
+    check(depths[1] < 0.4, "a gap should let the water through: %.3f m" % depths[1])
+    print("  spillway: %.3f m (theory %.3f); gap lets water by OK" % (depths[0], theory))
+
+
+def test_ground_changes_and_relief_channel():
+    import numpy as np
+    import processing
+    from lisflood_fp.gis.features import read_ground
+    work = tempfile.mkdtemp(prefix="lf_it_ground_")
+
+    def land(xx, yy):
+        return 20.0 - 0.02 * xx * 10.0 + 0.1 * np.abs(yy - 7)
+    cases = {}
+
+    def built(name, layer_dem, **features):
+        deck = os.path.join(work, name)
+        processing.run("lisfloodfp:buildmodel", {
+            "DEM": layer_dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+            "SIM_TIME": 100, "OUTPUT": deck, "SOLVER": cases.get("solver", 0), **features})
+        return read_ground(os.path.join(deck, "dem.asc"))
+    dem = _dem(work, 40, 15, 10.0, 0.0, 0.0, land)
+    bank = _dem(work, 40, 15, 10.0, 0.0, 0.0, lambda xx, yy: land(xx, yy) + np.where(
+        (yy >= 3) & (yy <= 4), 2.0, 0.0), name="bank")
+    for layer in (dem, bank):
+        QgsProject.instance().addMapLayer(layer, False)
+    plain = built("plain", dem)
+    cases["solver"] = 5                             # FV1: ground changes suit every solver
+    changed = built("changed", dem, GROUND=_layer("Polygon", ["change"], [
+        ("POLYGON((103 22, 155 22, 155 61, 103 61, 103 22))", -0.8),
+        ("POLYGON((203 22, 215 22, 215 31, 203 31, 203 22))", 1.5)]))
+    moved = (changed - plain) * 100.0
+    check(abs(moved[moved < 0].sum() + 52 * 39 * 0.8) < 2.0, "cut %g" % moved[moved < 0].sum())
+    check(abs(moved[moved > 0].sum() - 12 * 9 * 1.5) < 2.0, "fill %g" % moved[moved > 0].sum())
+    removed = built("removed", bank, GROUND=_layer("Polygon", ["remove"], [
+        ("POLYGON((-5 101, 405 101, 405 119, -5 119, -5 101))", 1)]))
+    error = np.abs(removed - plain).max()
+    check(error < 0.05, "the bank should leave the slope behind: %.3f m out" % error)
+    # a channel drawn across rising ground still falls all the way
+    cut = built("channel", dem, CHANNELS=_layer("LineString", ["width", "depth"], [
+        ("LINESTRING(55 75, 205 145, 385 75)", 25.0, 1.0)]))
+    from lisflood_fp.core import features as F
+    from lisflood_fp.core.gridio import GridSpec
+    spec = GridSpec(40, 15, 0.0, 0.0, 10.0, -9999.0)
+    bed = [cut[c] for c in F.cells_along([(55, 75), (205, 145), (385, 75)], spec)]
+    check(all(b <= a + 1e-3 for a, b in zip(bed, bed[1:])), "the bed rises: %s" % bed)
+    area = (cut < plain - 1e-3).sum() * 100.0
+    length = (150.0 ** 2 + 70.0 ** 2) ** 0.5 + (180.0 ** 2 + 70.0 ** 2) ** 0.5
+    check(0.85 < area / (25.0 * length) < 1.15, "%g m2 cut, not %g" % (area, 25.0 * length))
+    print("  ground: volumes right, a bank removed to within %.0f mm, channel falls OK"
+          % (error * 1000))
+
+
 def test_awkward_geometries():
     """Self-crossing outlines, 3D multi-part lines, and features off the model."""
     import processing
@@ -1284,7 +1456,9 @@ if __name__ == "__main__":
                  test_wall_holds_then_overtops, test_pond_on_a_slope_keeps_its_volume,
                  test_leaky_dam_backs_the_stream_up,
                  test_areas_change_infiltration_and_roughness,
-                 test_awkward_geometries,
+                 test_culverts_and_flap_valves,
+                 test_culvert_through_a_bank_and_into_a_channel, test_spillway_and_gap,
+                 test_ground_changes_and_relief_channel, test_awkward_geometries,
                  test_features_are_refused_where_the_model_would_lose_them,
                  test_compare_with_and_without_features,
                  test_emulator_trains_and_predicts,

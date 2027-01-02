@@ -163,13 +163,14 @@ def style_elevation(layer):
 
 
 #: what blocks a cell side in the check layer -> line colour
-STRUCTURE_COLOURS = (("wall", "#b30000"), ("pond rim", "#08519c"), ("leaky dam", "#8c510a"))
+STRUCTURE_COLOURS = (("wall", "#b30000"), ("pond rim", "#08519c"), ("leaky dam", "#8c510a"),
+                     ("spillway", "#e08214"), ("culvert", "#1b7837"))
 
 
 def load_structures(path, project=None):
     """Load a deck's check layer, or refresh the one already in the project."""
-    from qgis.core import (QgsCategorizedSymbolRenderer, QgsLineSymbol,
-                           QgsRendererCategory, QgsVectorLayer)
+    from qgis.core import (QgsCategorizedSymbolRenderer, QgsLineSymbol, QgsPalLayerSettings,
+                           QgsRendererCategory, QgsVectorLayer, QgsVectorLayerSimpleLabeling)
     project = project or QgsProject.instance()
     for layer in project.mapLayers().values():
         if layer.source().split("|")[0] == path:
@@ -183,6 +184,12 @@ def load_structures(path, project=None):
         QgsRendererCategory(kind, QgsLineSymbol.createSimple(
             {"line_color": colour, "line_width": "0.8"}), kind.capitalize())
         for kind, colour in STRUCTURE_COLOURS]))
+    arrows = QgsPalLayerSettings()              # the way a flap valve lets water through
+    arrows.fieldName = ("CASE \"one_way\" WHEN 'E' THEN '\u2192' WHEN 'W' THEN '\u2190' "
+                        "WHEN 'N' THEN '\u2191' WHEN 'S' THEN '\u2193' END")
+    arrows.isExpression = True
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(arrows))
+    layer.setLabelsEnabled(True)
     project.addMapLayer(layer)
     return layer
 

@@ -57,7 +57,7 @@ def test_summary_and_change():
     check(rows["Peak outflow"] == (2, 1.5))
     check(rows["Time of peak outflow"] == (1.0, 2.0))
     check(rows["Most water in the model"] == (50, 60))
-    check(rows["Flooded area outside the ponds"] == (0.01, 0.02), str(rows))
+    check(rows["Flooded area outside reshaped ground"] == (0.01, 0.02), str(rows))
     check(rows["Stage point 1, peak level"] == (10.5, None), "a dry point has no level")
     change = C.depth_change(before["depth"], after["depth"], pond)
     check(np.isnan(change[0, [0, 2]]).all(), "dry cells and ponds are left out")

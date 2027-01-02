@@ -123,3 +123,21 @@ def enum_value(owner, *names):
         except AttributeError:
             continue
     raise AttributeError("none of %s found on %r" % (names, owner))
+
+
+def flat_cap():
+    """The flat line end for QgsGeometry.buffer, which moved to Qgis in 3.22."""
+    from qgis.core import Qgis, QgsGeometry
+    try:
+        return Qgis.EndCapStyle.Flat
+    except AttributeError:
+        return QgsGeometry.CapFlat
+
+
+def round_join():
+    """The round corner for QgsGeometry.buffer, which moved to Qgis in 3.22."""
+    from qgis.core import Qgis, QgsGeometry
+    try:
+        return Qgis.JoinStyle.Round
+    except AttributeError:
+        return QgsGeometry.JoinStyleRound

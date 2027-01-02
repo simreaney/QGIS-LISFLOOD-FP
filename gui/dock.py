@@ -319,7 +319,7 @@ class LisfloodDock(QDockWidget):
         return page
 
     def _features_box(self):
-        """Walls, ponds, leaky dams and areas. A layer's fields show once it is chosen."""
+        """One picker for each feature layer. A layer's fields show once it is chosen."""
         box = QGroupBox(self.tr("Flood features (optional)"))
         vbox = QVBoxLayout(box)
         note = QLabel(self.tr(

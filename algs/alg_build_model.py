@@ -51,6 +51,21 @@ FEATURE_INPUTS = (
         ("LEAKY_HEIGHT", "Leaky dam height field (m above stream bed)", "height"),
         ("LEAKY_GAP", "Gap under the dam field (m, optional: 0)", "gap"),
         ("LEAKY_OPEN", "Open share of the dam field (%, optional: 10)", "leak"))),
+    ("CULVERTS", "Culverts and outfalls (lines, inlet to outlet)", "line", (
+        ("CULVERT_WIDTH", "Culvert width or pipe diameter field (m)", "width"),
+        ("CULVERT_HEIGHT", "Culvert height field (m, empty: round pipe)", "height"),
+        ("CULVERT_SILL", "Floor above the ground field (m, optional: 0)", "sill"),
+        ("CULVERT_FLAP", "Flap valve field (yes or no, optional)", "flap"),
+        ("CULVERT_FLOW", "Flow with water at the wall top field (m3/s, optional)",
+         "flow"))),
+    ("SPILLWAYS", "Spillways and gaps (lines along a wall)", "line", (
+        ("SPILLWAY_HEIGHT", "Spillway height field (m above ground, 0: gap)", "height"),)),
+    ("GROUND", "Ground changes (polygons)", "polygon", (
+        ("GROUND_CHANGE", "Change field (m, + raises, - lowers)", "change"),
+        ("GROUND_REMOVE", "Remove a bank field (yes or no)", "remove"))),
+    ("CHANNELS", "Relief channels (lines, drawn downstream)", "line", (
+        ("CHANNEL_WIDTH", "Relief channel width field (m)", "width"),
+        ("CHANNEL_DEPTH", "Relief channel depth field (m)", "depth"))),
     ("AREAS", "SuDS and land-use areas (polygons)", "polygon", (
         ("AREA_MANNING", "Area Manning's n field", "manning"),
         ("AREA_INFIL", "Area infiltration field (mm/hr)", "infil"))),
@@ -89,7 +104,14 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
     LEAKY_OPEN = "LEAKY_OPEN"
     AREAS = "AREAS"; AREA_MANNING = "AREA_MANNING"; AREA_INFIL = "AREA_INFIL"
     WITHOUT_FEATURES = "WITHOUT_FEATURES"
-    FEATURE_LAYERS = (WALLS, PONDS, LEAKY_DAMS, AREAS)
+    CULVERTS = "CULVERTS"; CULVERT_WIDTH = "CULVERT_WIDTH"
+    CULVERT_HEIGHT = "CULVERT_HEIGHT"; CULVERT_SILL = "CULVERT_SILL"
+    CULVERT_FLAP = "CULVERT_FLAP"; CULVERT_FLOW = "CULVERT_FLOW"
+    SPILLWAYS = "SPILLWAYS"; SPILLWAY_HEIGHT = "SPILLWAY_HEIGHT"
+    GROUND = "GROUND"; GROUND_CHANGE = "GROUND_CHANGE"; GROUND_REMOVE = "GROUND_REMOVE"
+    CHANNELS = "CHANNELS"; CHANNEL_WIDTH = "CHANNEL_WIDTH"
+    CHANNEL_DEPTH = "CHANNEL_DEPTH"
+    FEATURE_LAYERS = tuple(row[0] for row in FEATURE_INPUTS)
     WEIR_FILE = "structures.weir"; CHECK_LAYER = "structures.geojson"
     STAGE_POINTS = "STAGE_POINTS"
     SIM_TIME = "SIM_TIME"; INITIAL_TSTEP = "INITIAL_TSTEP"
@@ -144,6 +166,13 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             "the pond and the depth of water at the start.\n"
             "- Leaky dams (lines across the stream): a height field. Optional fields give "
             "the gap under the dam and the percentage of it that is open.\n"
+            "- Culverts and outfalls (lines from inlet to outlet): a width field, through a "
+            "wall or a bank in the DEM. Optional fields give the height, the floor level, a "
+            "flap valve, and a design flow.\n"
+            "- Spillways and gaps (lines along a wall): a height field, lower than the wall. "
+            "0 is a gap.\n"
+            "- Ground changes (polygons): a change field, or a yes to remove a bank.\n"
+            "- Relief channels (lines drawn downstream): width and depth fields.\n"
             "- SuDS and land-use areas (polygons): Manning's n, infiltration in mm/hr, or "
             "both.\n"
             "The cell sides that were blocked are written to structures.geojson in the "
@@ -386,13 +415,13 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         if self.parameterAsBoolean(parameters, self.WITHOUT_FEATURES, context):
             planned = FF.FloodFeatures()
             feedback.pushInfo("Flood features left out, as asked.")
-        ground, pond_water, rims = None, None, []
-        if planned.ponds or planned.walls or planned.dams:
-            ground = FF.read_ground(dem_path)
-        if planned.ponds:
-            terrain, pond_water, rims = self._or_stop(
-                planned.dig, ground, spec, feedback)
-            rasterprep.write_array(FF.with_nodata(terrain), spec, crs, dem_path)
+        pond_water, groups = None, []
+        if planned.on_the_ground():
+            original = FF.read_ground(dem_path)
+            shaped = self._or_stop(planned.shape, original, spec, feedback)
+            pond_water, groups = shaped.start, shaped.groups
+            if not np.array_equal(shaped.terrain, original, equal_nan=True):
+                rasterprep.write_array(FF.with_nodata(shaped.terrain), spec, crs, dem_path)
 
         manning = self.parameterAsRasterLayer(parameters, self.MANNING, context)
         n_value = self.parameterAsDouble(parameters, self.MANNING_VALUE, context)
@@ -456,7 +485,7 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         if river_segments and roughness:
             river_segments = scale_roughness(river_segments, roughness)
         weirs = self._or_stop(
-            planned.structures, ground, rims, spec, river_segments, feedback)
+            planned.structures, groups, spec, river_segments, feedback)
         self._write_structures(par, deck, weirs, spec, crs)
         points, edges, series, river_segments, inflow = self._scale_inflows(
             parameters, context, points, edges, series, river_segments, spec, feedback)
@@ -560,7 +589,17 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
                 "height": self.LEAKY_HEIGHT, "gap": self.LEAKY_GAP,
                 "leak": self.LEAKY_OPEN}, ("height",)),
             read(self.AREAS, "Area", {"manning": self.AREA_MANNING,
-                                      "infil": self.AREA_INFIL}, ("manning", "infil"))))
+                                      "infil": self.AREA_INFIL}, ("manning", "infil")),
+            read(self.CULVERTS, "Culvert", {
+                "width": self.CULVERT_WIDTH, "height": self.CULVERT_HEIGHT,
+                "sill": self.CULVERT_SILL, "flap": self.CULVERT_FLAP,
+                "flow": self.CULVERT_FLOW}, ("width", "flow")),
+            read(self.SPILLWAYS, "Spillway", {"height": self.SPILLWAY_HEIGHT}, ("height",)),
+            read(self.GROUND, "Ground change", {
+                "change": self.GROUND_CHANGE, "remove": self.GROUND_REMOVE},
+                 ("change", "remove")),
+            read(self.CHANNELS, "Relief channel", {
+                "width": self.CHANNEL_WIDTH, "depth": self.CHANNEL_DEPTH}, ("width",))))
 
     def _check_area_infiltration(self, used, parameters, context):
         if not used:
@@ -594,12 +633,12 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         if weirs and effective.get("weirfile") != self.WEIR_FILE:
             raise QgsProcessingException(self.tr(
                 "The additional keywords set their own `weirfile`, which would replace the "
-                "walls, pond rims and leaky dams from your layers. The model reads only "
+                "walls, culverts and other structures from your layers. The model reads only "
                 "one. Remove the keyword, or the layers."))
         if weirs and "diffusive" in effective:
             raise QgsProcessingException(self.tr(
-                "Walls, pond rims and leaky dams have not been shown to work with the "
-                "diffusive solver. Use the Acceleration solver."))
+                "Walls, culverts and other structures have not been shown to work with "
+                "the diffusive solver. Use the Acceleration solver."))
         if area_infil and effective.get("infilfile") != "infil.asc":
             raise QgsProcessingException(self.tr(
                 "The additional keywords set their own `infilfile`, which would replace "

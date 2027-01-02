@@ -52,11 +52,11 @@ class CompareFeaturesAlgorithm(BuildModelAlgorithm):
         return self.tr(
             "Runs LISFLOOD-FP twice: without the flood features, then with them. "
             "Everything else is the same in both runs, the solver included, so any "
-            "difference comes from the walls, ponds, leaky dams and areas.\n\n"
+            "difference comes from the flood features.\n\n"
             "Results, in the comparison folder:\n"
             "- depth_change.tif: the change in maximum depth. Negative is shallower with "
-            "the features. Cells dug out for a pond have no value, because a pond is "
-            "meant to hold deep water.\n"
+            "the features. Cells whose ground was changed, such as ponds, have no value, "
+            "because their depth does not compare.\n"
             "- comparison.csv: peak outflow and its time, the most water held, the "
             "flooded area, and the peak depth and level at each stage output point.\n"
             "- runs/without and runs/with: the two models, which can be loaded as usual."
@@ -98,8 +98,7 @@ class CompareFeaturesAlgorithm(BuildModelAlgorithm):
         if not any(self.parameterAsSource(parameters, layer, context)
                    for layer in self.FEATURE_LAYERS):
             raise QgsProcessingException(self.tr(
-                "There is nothing to compare: choose at least one layer of walls, ponds, "
-                "leaky dams or areas."))
+                "There is nothing to compare: choose at least one layer of flood features."))
         threshold = self.parameterAsDouble(parameters, self.THRESHOLD, context)
         binary, _caps = self.resolve_binary(feedback)
         folder = self.parameterAsString(parameters, self.FOLDER, context)

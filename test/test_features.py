@@ -212,6 +212,156 @@ def test_one_structure_per_face():
     check([w.face for w in F.merge([[rim], [low]])[0]] == [face, other])
 
 
+def test_one_way_tags_name_the_direction_of_travel():
+    # every row found by running LISFLOOD-FP 8.2, on both solver paths
+    for face, way, x, y in ((F.Face("x", 3, 9), "E", 1105.0, 2085.0),
+                            (F.Face("x", 3, 9), "W", 1095.0, 2085.0),
+                            (F.Face("y", 3, 9), "S", 1095.0, 2075.0),
+                            (F.Face("y", 3, 9), "N", 1095.0, 2085.0)):
+        line = F.weir_line(F.Weir(face, 5.0, 1.0, F.CULVERT, 1, way), SPEC).split()
+        check((float(line[0]), float(line[1]), line[2]) == (x, y, way + "F"), str(line))
+
+
+def test_cells_along_a_line_are_connected():
+    for line in ([(1005, 2005), (1195, 2115)], [(1195, 2115), (1005, 2005)],
+                 [(1000, 2000), (1120, 2120)], [(1055, 2105), (1055, 2015)],
+                 [(1012, 2050), (1080, 2013), (1150, 2100)]):
+        cells = F.cells_along(line, SPEC)
+        check(len(F.path_faces(cells)) == len(cells) - 1, "gap in %s" % cells)
+        col, row = (line[-1][0] - 1000) / 10.0, 12 - (line[-1][1] - 2000) / 10.0
+        check(abs(cells[-1][0] + 0.5 - row) < 0.51 and abs(cells[-1][1] + 0.5 - col) < 0.51,
+              "ends at %s, not %g %g" % (cells[-1], row, col))
+    check([w for _, w in F.path_faces(F.cells_along([(1055, 2055), (1035, 2055)], SPEC))]
+          == ["W", "W"])
+    check([w for _, w in F.path_faces(F.cells_along([(1055, 2055), (1055, 2035)], SPEC))]
+          == ["S", "S"])
+
+
+def _wall(ground, height=2.0, x=1100):
+    weirs = F.wall_weirs(F.faces_crossed([[(x, 1990), (x, 2130)]], SPEC), height, 140.0,
+                         ground, 10.0, 1)
+    return {w.face: w for w in weirs}
+
+
+def test_culvert_through_a_wall():
+    ground = np.full((12, 20), 5.0)
+    ground[:, 10:] = 5.2
+    cells = F.cells_along([(1092, 2055), (1108, 2055)], SPEC)
+    walls = _wall(ground)                              # crest 7.2
+    c = F.culvert(cells, 1.0, 0.8, 0.3, True, None, walls, ground, 10.0, 4)
+    check(c.sill == 5.5 and c.top == 7.2 and not c.cuts)
+    # by hand: a full opening of 0.8 m2 under 1.7 m of water
+    by_hand = 0.6 * 0.8 * math.sqrt(2 * 9.81 * 1.3)
+    (weir,) = c.weirs
+    check(abs(c.flow - by_hand) < 1e-9)
+    check(abs(F.WEIR_COEFFICIENT * weir.width * 1.7 ** 1.5 - by_hand) < 1e-9)
+    check(weir.face == F.Face("x", 6, 9) and weir.oneway == "E", str(weir))
+    back = F.culvert(cells[::-1], 1.0, 0.8, 0.3, True, None, walls, ground, 10.0, 4)
+    check(back.weirs[0].oneway == "W")
+    fixed = F.culvert(cells, None, None, None, False, 0.5, walls, ground, 10.0, 4)
+    check(fixed.flow == 0.5 and fixed.weirs[0].oneway is None)
+    check(abs(F.WEIR_COEFFICIENT * fixed.weirs[0].width * 2.0 ** 1.5 - 0.5) < 1e-9)
+    check(F.culvert(cells, 1.0, None, 0.0, False, None, {}, ground, 10.0) is None,
+          "nothing to go through")
+
+
+def test_culvert_through_a_bank_in_the_terrain():
+    ground = np.full((12, 20), 5.0)
+    ground[:, 8], ground[:, 9], ground[:, 10] = 7.0, 8.0, 6.5
+    cells = F.cells_along([(1075, 2055), (1115, 2055)], SPEC)
+    c = F.culvert(cells, 1.0, None, 0.0, True, None, {}, ground, 10.0)
+    check(c.cuts == [(6, 8), (6, 9), (6, 10)] and c.top == 8.0 and c.sill == 5.0)
+    check([w.face for w in c.weirs] == [F.Face("x", 6, 8)], "one slot, at the top")
+
+
+def test_culvert_discharge():
+    check(F.culvert_discharge(0.0, 1.0) == 0.0)
+    flows = [F.culvert_discharge(h, 1.0, 1.0) for h in np.linspace(0, 4, 400)]
+    check(all(b >= a for a, b in zip(flows, flows[1:])), "flow must rise with the water")
+    check(max(b - a for a, b in zip(flows, flows[1:])) < 0.05, "and not jump")
+    check(abs(F.culvert_discharge(2.0, 1.0) - 0.6 * math.pi / 4
+              * math.sqrt(2 * 9.81 * 1.5)) < 1e-9, "a full round pipe")
+
+
+def test_culvert_refusals():
+    ground = np.full((12, 20), 5.0)
+    cells = [(6, 9), (6, 10)]
+
+    def bad(width=1.0, height=None, sill=None, flow=None):
+        return raises(F.culvert, cells, width, height, sill, False, flow, {}, ground, 10.0)
+    check("width" in bad(width=None) and "width" in bad(width=-1.0))
+    check("height" in bad(height=0.0) and "sill" in bad(sill=-0.1) and "flow" in bad(flow=0.0))
+
+
+def test_spillway_finds_the_wall_beside_it():
+    ground = np.full((12, 20), 5.0)
+    for wall_line, low_line in (
+            ([(1100, 1990), (1100, 2130)], [(1104, 2030), (1104, 2070)]),
+            # a diagonal wall, with the spillway drawn 2 m to one side
+            ([(1000, 2000), (1120, 2120)], [(1042, 2038), (1082, 2078)])):
+        length = math.hypot(wall_line[1][0] - wall_line[0][0],
+                            wall_line[1][1] - wall_line[0][1])
+        walls = F.wall_weirs(F.faces_crossed([wall_line], SPEC), 2.0, length, ground, 10.0, 1)
+        size = math.hypot(low_line[1][0] - low_line[0][0], low_line[1][1] - low_line[0][1])
+        low = F.spillway_weirs([low_line], 1.0, size, {w.face: w for w in walls}, ground,
+                               SPEC, 2)
+        check({w.face for w in low} <= {w.face for w in walls})
+        check(all(w.crest == 6.0 for w in low))
+        check(abs(sum(w.width for w in low) - size) < 0.15 * size, str(low))
+        merged, clashes = F.merge([walls, low])
+        check(clashes == 0 and len(merged) == len(walls))
+        check(sum(w.crest == 6.0 for w in merged) == len(low))
+        # a gap takes the wall away
+        gap = F.spillway_weirs([low_line], 0.0, size, {w.face: w for w in walls}, ground,
+                               SPEC, 2)
+        check(len(F.merge([walls, gap])[0]) == len(walls) - len(gap) < len(walls))
+    walls = _wall(ground)
+    check(len(F.spillway_weirs([[(1101, 2062), (1101, 2064)]], 1.0, 2.0, walls, ground,
+                               SPEC)) == 1, "a short one takes the nearest face")
+    check(F.spillway_weirs([[(1150, 2030), (1150, 2070)]], 1.0, 40.0, walls, ground,
+                           SPEC) == [], "no wall near")
+    check(F.spillway_weirs([[(1101, 2030), (1101, 2070)]], 3.0, 40.0, walls, ground,
+                           SPEC) == [], "higher than the wall")
+    check("height" in raises(F.spillway_weirs, [], None, 1.0, walls, ground, SPEC))
+
+
+def test_priority_on_one_face():
+    face = F.Face("x", 1, 1)
+    order = [F.Weir(face, 9.0, 10.0, F.WALL, 1), F.Weir(face, 6.0, 10.0, F.SPILLWAY, 2),
+             F.Weir(face, 5.0, 2.0, F.LEAKY, 3), F.Weir(face, 5.0, 1.0, F.CULVERT, 4)]
+    for i, low in enumerate(order):
+        for high in order[i + 1:]:
+            check(F.merge([[low], [high]])[0] == F.merge([[high], [low]])[0] == [high])
+    check(F.merge([[order[0]], [order[3]]])[1] == 0, "a culvert is meant to replace a wall")
+    check(F.merge([[order[3]], [order[3]._replace(width=2.0)]])[1] == 1)
+
+
+def test_bank_removed_from_a_slope():
+    plane = np.add.outer(0.1 * np.arange(12.0), 0.3 * np.arange(20.0))
+    ground = plane.copy()
+    mask = np.zeros(plane.shape, dtype=bool)
+    mask[2:10, 8:11] = True
+    ground[mask] = plane.mean()
+    check(np.abs(F.relax(ground, mask) - plane).max() < 0.01, "a slope comes back as a slope")
+    # a bank that reaches the edges of the model
+    mask[:] = False
+    mask[3:5, :] = True
+    ground = np.where(mask, plane + 2.0, plane)
+    check(np.abs(F.relax(ground, mask) - plane).max() < 0.01, "right up to the edge")
+    ground[0, 0] = np.nan
+    check(np.isnan(F.relax(ground, mask)[0, 0]))
+
+
+def test_relief_channel():
+    bed = F.channel_bed([10.0, 9.0, 12.0, 8.0, np.nan, 8.5], 1.0)
+    check(list(bed) == [9.0, 8.0, 8.0, 7.0, 7.0, 7.0], str(bed))
+    check(F.channel_depth(20.0, 1.5, 10.0) == 1.5)
+    narrow = F.channel_depth(2.0, 1.5, 10.0)
+    check(abs(10.0 * narrow ** (5 / 3.0) - 2.0 * 1.5 ** (5 / 3.0)) < 1e-9,
+          "the same flow when full")
+    check("depth" in raises(F.channel_depth, 2.0, None, 10.0))
+
+
 def test_channel_cells_keep_flowing():
     points = [RiverPoint(1005.0, 2065.0, 5, .03, 1, None, None),
               RiverPoint(1195.0, 2065.0, 5, .03, 0, None, None)]

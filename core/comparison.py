@@ -97,7 +97,7 @@ def summarise(before, after, cell_area, threshold, reshaped=None):
     rows.append(("Most water in the model", "m3") + tuple(
         peak(r["mass"], VOLUME)[0] for r in runs))
     keep = np.ones(np.shape(before["depth"]), dtype=bool) if reshaped is None else ~reshaped
-    rows.append(("Flooded area%s" % (" outside the ponds" if reshaped is not None
+    rows.append(("Flooded area%s" % (" outside reshaped ground" if reshaped is not None
                                      and reshaped.any() else ""), "ha") + tuple(
         float(np.count_nonzero((r["depth"] >= threshold) & keep)) * cell_area / 1e4
         for r in runs))

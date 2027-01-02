@@ -1,5 +1,5 @@
 """
-Flood walls, ponds and leaky dams as LISFLOOD-FP represents them.
+Flood walls, ponds, leaky dams, culverts and channels as LISFLOOD-FP represents them.
 
 Barriers are written as *weirs*, which LISFLOOD-FP puts on the face between two cells.
 Flow through such a face is the weir equation alone, and nothing passes below the crest,
@@ -10,7 +10,8 @@ works at any cell size, unlike a wall burnt into the DEM.
 cell's own face, so that "10 42 W is the same as 10 41 E". In the code (input.cpp:187-211
 and fp_flow.cpp:33-47) the tag names the direction the water *travels* to enter the cell:
 `W` is the cell's east face, `E` its west face, `N` its south face and `S` its north face.
-Runs of LISFLOOD-FP 8.2 agree with the code. TAGS below is the tested mapping.
+Runs of LISFLOOD-FP 8.2 agree with the code. TAGS below is the tested mapping. With an
+`F` added (`EF`), water can pass in that direction only, which is a flap valve.
 
 **One face holds one structure.** A later line for the same face silently replaces an
 earlier one. A leaky dam therefore cannot have its gap and its crest on one face: the gap
@@ -42,11 +43,19 @@ DEFAULT_LEAK = 10.0
 #: face axis -> (row offset, column offset, tag) of the cell a .weir line names
 TAGS = {"x": (0, 1, "E"), "y": (0, 0, "N")}
 
+#: direction of travel -> (row offset, column offset) of the cell a one-way line names
+ONE_WAY = {"E": (0, 1), "W": (0, 0), "S": (1, 0), "N": (0, 0)}
+
 WALL, RIM, LEAKY = "wall", "pond rim", "leaky dam"
+SPILLWAY, CULVERT = "spillway", "culvert"
+#: which structure a face gets when several claim it. Equal ones go by height.
+PRIORITY = {WALL: 0, RIM: 0, SPILLWAY: 1, LEAKY: 2, CULVERT: 3}
 
 #: the face between (row, col) and its east ("x") or south ("y") neighbour
 Face = namedtuple("Face", "axis row col")
-Weir = namedtuple("Weir", "face crest width kind feature")
+#: `oneway` is the only direction water may pass (E, W, N or S), or None for either way.
+#: A width of 0 marks a gap in a wall, which merge() leaves without a structure.
+Weir = namedtuple("Weir", "face crest width kind feature oneway", defaults=(None,))
 
 #: shifts applied to a line, in cells, so that it never runs exactly through a cell
 #: centre. There it would be on neither side, and a diagonal wall would leak.
@@ -294,24 +303,234 @@ def lacks_crest(weirs, ground):
         w.crest <= face_ground(w.face, ground) + 1e-6 for w in weirs)
 
 
+# -- spillways --------------------------------------------------------------------------
+def near_line(face, line, reach):
+    """Distance, in cells, from a face's middle to a polyline in cell units, or None.
+
+    None where the middle lies beyond the line's ends, or further off than `reach`.
+    """
+    row, col = other_cell(face)
+    u, v = (face.col + col) / 2.0, (face.row + row) / 2.0
+    best = None
+    for i, ((u0, v0), (u1, v1)) in enumerate(zip(line, line[1:])):
+        du, dv = u1 - u0, v1 - v0
+        size = du * du + dv * dv
+        if not size > 0:
+            continue
+        t = ((u - u0) * du + (v - v0) * dv) / size
+        if (t < 0 and i == 0) or (t > 1 and i == len(line) - 2):
+            continue
+        t = min(1.0, max(0.0, t))
+        distance = math.hypot(u - u0 - t * du, v - v0 - t * dv)
+        if distance <= reach and (best is None or distance < best):
+            best = distance
+    return best
+
+
+def spillway_weirs(lines, height, length, barriers, ground, spec, feature=None):
+    """A lower crest, `height` m above the ground, on part of a wall or pond rim.
+
+    `barriers` maps the faces that walls and rims hold to their weirs. The line is matched
+    to the barrier beside it, not laid on the grid by itself: on the grid, two lines drawn
+    a metre apart can end up on different faces, and the wall would still stand behind
+    the spillway. Returns [] when no higher barrier is near the line.
+    """
+    if height is None or height < 0:
+        raise FeatureError("the height must be a number, 0 or above (got %s)"
+                           % _given(height))
+    found = []
+    for line in lines:
+        cells = [_to_cells(x, y, spec) for x, y in line]
+        near = [f for f in barriers if near_line(f, cells, 1.0) is not None]
+        if not near:                            # shorter than the spacing of the faces
+            u = sum(c[0] for c in cells) / len(cells)
+            v = sum(c[1] for c in cells) / len(cells)
+            middle = [(math.hypot((f.col + other_cell(f)[1]) / 2.0 - u,
+                                  (f.row + other_cell(f)[0]) / 2.0 - v), f)
+                      for f in barriers]
+            near = [f for d, f in sorted(middle)[:1] if d <= 1.0]
+        found += near
+    levels = [(f, face_ground(f, ground)) for f in sorted(set(found))]
+    levels = [(f, z + height) for f, z in levels
+              if z is not None and z + height < barriers[f].crest - 1e-6]
+    if not levels:
+        return []
+    width = face_width(length, len(levels), spec.cellsize) if height > 0 else 0.0
+    return [Weir(f, crest, width, SPILLWAY, feature) for f, crest in levels]
+
+
+# -- culverts ----------------------------------------------------------------------------
+Culvert = namedtuple("Culvert", "weirs cuts sill top flow")
+
+
+def cells_along(line, spec):
+    """The cells a polyline passes through, each sharing an edge with the next.
+
+    Cells off the grid are left out, so the list may jump where the line leaves it.
+    """
+    points = [_to_cells(x, y, spec) for x, y in line]
+    points = [(u + 0.5 + _NUDGE[0], v + 0.5 + _NUDGE[1]) for u, v in points]
+    col, row = int(math.floor(points[0][0])), int(math.floor(points[0][1]))
+    cells = [(row, col)]
+    for (u0, v0), (u1, v1) in zip(points, points[1:]):
+        steps = []
+        for a, b, axis in ((u0, u1, 1), (v0, v1, 0)):
+            low, high = int(math.floor(min(a, b))), int(math.floor(max(a, b)))
+            sign = 1 if b > a else -1
+            steps += [((edge - a) / (b - a), axis, sign) for edge in range(low + 1, high + 1)]
+        for _, axis, sign in sorted(steps):
+            row, col = (row, col + sign) if axis else (row + sign, col)
+            cells.append((row, col))
+    return [(r, c) for r, c in cells if 0 <= r < spec.nrows and 0 <= c < spec.ncols]
+
+
+def path_faces(cells):
+    """[(face, direction of travel)] between cells that follow one another."""
+    out = []
+    for (r0, c0), (r1, c1) in zip(cells, cells[1:]):
+        step = (r1 - r0, c1 - c0)
+        if step in ((0, 1), (0, -1)):
+            out.append((Face("x", r0, min(c0, c1)), "E" if step[1] > 0 else "W"))
+        elif step in ((1, 0), (-1, 0)):
+            out.append((Face("y", min(r0, r1), c0), "S" if step[0] > 0 else "N"))
+    return out
+
+
+def culvert_discharge(head, width, height=None):
+    """Flow (m3/s) through a culvert with water `head` m above its floor at the inlet.
+
+    A rectangular opening, or a round pipe `width` across when there is no height. Free
+    surface flow is taken as a weir, and full flow as an orifice.
+    """
+    if not head > 0:
+        return 0.0
+    tall = width if height is None else height
+    area = math.pi / 4.0 * width ** 2 if height is None else width * height
+    weir = WEIR_COEFFICIENT * area / tall * head ** 1.5
+    if head <= tall:
+        return weir
+    return min(weir, ORIFICE_COEFFICIENT * area
+               * math.sqrt(2 * GRAVITY * (head - tall / 2.0)))
+
+
+def culvert(cells, width, height, sill, flap, flow, barriers, ground, cellsize,
+            feature=None):
+    """Work out one culvert, or None when it meets no wall and no higher ground.
+
+    Its floor is `sill` above the higher of the ground at its two ends, because the model
+    cannot hold a crest below the ground. Ground standing above that on the way is a bank
+    in the terrain, and `cuts` lists those cells, to be lowered to the floor.
+
+    The slot is as wide as it must be to pass the right flow with the water level with the
+    top of the wall or bank.
+    """
+    sill = sill or 0.0
+    if flow is None and not (width is not None and width > 0):
+        raise FeatureError("the width must be a number above 0 (got %s), unless a flow is "
+                           "given" % _given(width))
+    if height is not None and not height > 0:
+        raise FeatureError("the height must be above 0, or empty for a round pipe")
+    if flow is not None and not flow > 0:
+        raise FeatureError("the flow must be above 0, or empty")
+    if sill < 0:
+        raise FeatureError("the sill cannot be negative: the model has no openings below "
+                           "the ground")
+    levels = [float(ground[c]) for c in cells]
+    if len(cells) < 2 or any(math.isnan(z) for z in levels):
+        return None
+    floor = max(levels[0], levels[-1]) + sill
+    steps = path_faces(cells)
+    if len(steps) != len(cells) - 1:            # the line leaves the grid on the way
+        return None
+    walled = [(f, way) for f, way in steps
+              if f in barriers and barriers[f].crest > floor + 1e-6]
+    inside = list(range(1, len(cells) - 1))
+    cuts = [cells[i] for i in inside if levels[i] > floor + 1e-6]
+    if not walled and not cuts:
+        return None
+    top = max([barriers[f].crest for f, _ in walled] + [ground[c] for c in cuts])
+    if not walled:                              # one slot, where the bank is highest
+        highest = max(inside, key=lambda i: levels[i])
+        walled = [steps[highest - 1]]
+    head = float(top) - floor
+    if flow is None:
+        flow = culvert_discharge(head, width, height)
+    slot = flow / (WEIR_COEFFICIENT * head ** 1.5)
+    weirs = [Weir(f, floor, min(cellsize, slot), CULVERT, feature, way if flap else None)
+             for f, way in walled]
+    return Culvert(weirs, sorted(set(cuts)), floor, float(top), flow)
+
+
+# -- ground changes ------------------------------------------------------------------------
+def relax(ground, mask, rounds=2000, tolerance=1e-4):
+    """Settle the masked cells to a smooth surface joining the ground around them.
+
+    Each takes the mean of its neighbours until nothing moves, which brings a slope back
+    as a slope. At the edge of the model, or of nodata (NaN), only the neighbours that
+    face each other count: a lone one would pull the slope flat there.
+    """
+    z = np.pad(ground, 1, constant_values=np.nan)
+    inner = (slice(1, -1), slice(1, -1))
+    for _ in range(rounds):
+        around = np.stack([z[:-2, 1:-1], z[2:, 1:-1], z[1:-1, :-2], z[1:-1, 2:]])
+        have = ~np.isnan(around)
+        pairs = np.repeat(have.reshape(2, 2, *ground.shape).all(axis=1), 2, axis=0)
+        have = np.where(pairs.any(axis=0), pairs, have)
+        count = have.sum(axis=0)
+        mean = np.where(have, around, 0.0).sum(axis=0) / np.maximum(count, 1)
+        moved = mask & (count > 0)
+        if not moved.any():
+            break
+        change = np.abs(mean[moved] - z[inner][moved]).max()
+        z[inner][moved] = mean[moved]
+        if change < tolerance:
+            break
+    return z[inner].copy()
+
+
+def channel_depth(width, depth, cellsize):
+    """The depth to cut cells by, for a channel that may be narrower than they are.
+
+    By Manning's equation a wide channel carries width x depth^(5/3), so this keeps the
+    flow a channel carries when full. Its volume is then too large.
+    """
+    for name, value in (("width", width), ("depth", depth)):
+        if value is None or not value > 0:
+            raise FeatureError("the %s must be a number above 0 (got %s)"
+                               % (name, _given(value)))
+    return depth * min(1.0, width / cellsize) ** 0.6
+
+
+def channel_bed(levels, depth):
+    """Bed levels along a channel from the ground along it: never rising downstream."""
+    return np.fmin.accumulate(np.asarray(levels, dtype=np.float64) - depth)
+
+
 # -- one structure per face ---------------------------------------------------------------
 def merge(groups):
     """Resolve faces claimed twice. Returns (sorted weirs, number of clashes).
 
-    The higher of two walls wins, as the real water would have to top both. A leaky dam
-    replaces a wall, since the dam is there to let water through.
+    The higher of two walls wins, as the real water would have to top both. Leaky dams,
+    spillways and culverts replace a wall, since they are there to let water through. For
+    the last two that is what was asked for, so it is no clash.
     """
+    def rank(weir):
+        return (PRIORITY[weir.kind],
+                weir.width if weir.kind == CULVERT else weir.crest)
+
     chosen, clashes = {}, 0
     for weir in (w for group in groups for w in group):
         held = chosen.get(weir.face)
         if held is None:
             chosen[weir.face] = weir
             continue
-        if {held.kind, weir.kind} != {RIM}:       # neighbouring ponds share rims
+        kinds = {held.kind, weir.kind}
+        meant = len(kinds) == 2 and kinds & {SPILLWAY, CULVERT} and kinds & {WALL, RIM}
+        if kinds != {RIM} and not meant:          # neighbouring ponds share rims
             clashes += 1
-        if (weir.kind == LEAKY, weir.crest) > (held.kind == LEAKY, held.crest):
+        if rank(weir) > rank(held):
             chosen[weir.face] = weir
-    return [chosen[f] for f in sorted(chosen)], clashes
+    return [chosen[f] for f in sorted(chosen) if chosen[f].width > 0], clashes
 
 
 def channel_cells(segments, spec):
@@ -346,6 +565,8 @@ def split_by_channel(weirs, cells):
 # -- files ---------------------------------------------------------------------------------
 def weir_line(weir, spec):
     drow, dcol, tag = TAGS[weir.face.axis]
+    if weir.oneway:
+        (drow, dcol), tag = ONE_WAY[weir.oneway], weir.oneway + "F"
     x = spec.xll + (weir.face.col + dcol + 0.5) * spec.cellsize
     y = spec.yll + (spec.nrows - (weir.face.row + drow) - 0.5) * spec.cellsize
     crest = math.ceil(weir.crest * 1e4 - 1e-3) / 1e4       # never below the ground
@@ -387,7 +608,8 @@ def write_geojson(path, weirs, spec, authid=""):
             "type": "Feature",
             "geometry": {"type": "LineString", "coordinates": ends},
             "properties": {"type": w.kind, "feature": w.feature,
-                           "crest": round(w.crest, 4), "width": round(w.width, 4)}})
+                           "crest": round(w.crest, 4), "width": round(w.width, 4),
+                           "one_way": w.oneway}})
     doc = {"type": "FeatureCollection", "name": "structures", "features": features}
     if authid and ":" in authid:
         doc["crs"] = {"type": "name", "properties": {
