@@ -2,7 +2,7 @@
 
 Sets up Carlisle on its terrain (reel_prep.py), shows where rainfall comes from, runs a
 made-up flood down the Eden for real, steps through it, exports the 3D flow animation,
-calibrates roughness against a made-up outline, trains a rainfall emulator, predicts a
+compares it with and without a made-up flood scheme, calibrates roughness against a made-up outline, trains a rainfall emulator, predicts a
 storm with it and exports the forecast web page. pages.js then films the two web pages.
 """
 import json
@@ -253,6 +253,53 @@ def script():
     shutil.copy(DECK + "/flow-animation.html", os.path.join(OUT, "flow.html"))
     snap("26_flow_done")
     hide("LISFLOOD-FP: res")
+
+    # A made-up flood scheme: the model with it and without it.
+    scheme = style.scheme()
+    for layer in reversed(list(scheme.values())):
+        QgsProject.instance().addMapLayer(layer, False)
+        QgsProject.instance().layerTreeRoot().insertLayer(0, layer).setExpanded(False)
+    panel.tabs.setCurrentIndex(0)
+    for name, layer in scheme.items():
+        panel.feature_layers[name][0].setLayer(layer)
+    yield 1.0
+    box = panel.compare_button.parentWidget()
+    scroll_to_top(panel, box, 30)
+    rect("features_box", box)
+    for name in scheme:
+        picker, fields = panel.feature_layers[name]
+        rect("feature_" + name.lower(), picker)
+        rect("fields_" + name.lower(), next(iter(fields.values()))[0].parentWidget())
+    snap("27_scheme")
+    scroll_to(panel, panel.compare_button, 60)
+    rect("compare_button", panel.compare_button)
+    snap("27_compare")
+    panel.compare_button.click()
+    yield 1.0
+    rect("compare_status", panel.status)
+    snap("28_comparing")
+    while panel._comparison is not None:
+        yield 0.5
+    yield 1.5
+    bar = panel.log.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    change = QgsProject.instance().mapLayersByName("Change in maximum depth (m)")[0]
+    root = QgsProject.instance().layerTreeRoot()
+    root.findLayer(change.id()).setExpanded(False)
+    for layer in scheme.values():  # the scheme stays on top of the map of what it does
+        node = root.findLayer(layer.id())
+        root.insertChildNode(0, node.clone())
+        root.removeChildNode(node)
+    canvas.refresh()
+    yield 1.5
+    rect("compare_log", panel.log)
+    map_rect("city_change", CITY)
+    snap("29_compared", status=panel.status.text())
+    shutil.copy(DECK + "/comparison/comparison.csv", os.path.join(OUT, "comparison.csv"))
+    for name, layer in scheme.items():
+        panel.feature_layers[name][0].setLayer(None)
+    for layer in [change, *scheme.values()]:
+        root.findLayer(layer.id()).setItemVisibilityChecked(False)
 
     # Calibration: five roughness values against the outline.
     QgsProject.instance().addMapLayer(observed, False)

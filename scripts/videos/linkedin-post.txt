@@ -1,0 +1,34 @@
+POST
+
+Version 0.6 of my QGIS plugin for the LISFLOOD-FP flood model is out. You can now put a flood scheme into your model and see what it changes.
+
+Draw the scheme as ordinary map layers, with the heights and depths in the attribute table:
+
+• Walls, spillways, culverts and flap valves
+• Ponds, leaky dams and relief channels
+• Ground raised, lowered or cleared of old banks
+• SuDS and land use, as roughness and infiltration
+
+Then click Compare with and without. The plugin runs the model twice and maps the change in depth. A table gives the peak outflow, its timing and the flooded area for both runs.
+
+Culverts and leaky dams are simplified, and the guide says where that matters.
+
+Also new since version 0.4: rainfall from past storms, downloaded from ERA5-Land or ERA5.
+
+The plugin is free and open source, and works with QGIS 3.28 and later. You download the LISFLOOD-FP 8.2 source from Zenodo and the plugin builds it for you. Thank you to the LISFLOOD-FP developers for sharing their code.
+
+To install it, search for QGIS-LISFLOOD-FP in the QGIS plugin manager. I've put the links in the first comment.
+
+If you try it on your own catchment, tell me what you'd add or fix.
+
+The film is a demonstration, not a flood map of Carlisle. I made up the flood, the flood scheme and the observed outline. Terrain: Environment Agency LIDAR Composite DTM. © Environment Agency copyright and/or database right. Open Government Licence v3.0.
+
+#QGIS #FloodModelling #NaturalFloodManagement #Hydrology
+
+
+FIRST COMMENT
+
+Plugin: https://plugins.qgis.org/plugins/lisflood_fp/
+Guide to the flood features: https://github.com/simreaney/QGIS-LISFLOOD-FP/blob/main/docs/features.md
+Code: https://github.com/simreaney/QGIS-LISFLOOD-FP
+LISFLOOD-FP 8.2: https://doi.org/10.5281/zenodo.13121102

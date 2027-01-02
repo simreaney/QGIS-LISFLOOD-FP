@@ -3,7 +3,7 @@ import os
 import sys
 
 from qgis.core import (QgsBilinearRasterResampler, QgsColorRampShader, QgsCoordinateReferenceSystem,
-                       QgsFillSymbol, QgsHillshadeRenderer, QgsMarkerSymbol, QgsPalLayerSettings, QgsProject,
+                       QgsFillSymbol, QgsHillshadeRenderer, QgsLineSymbol, QgsMarkerSymbol, QgsPalLayerSettings, QgsProject,
                        QgsRasterLayer, QgsRasterShader, QgsRectangle, QgsSingleBandPseudoColorRenderer,
                        QgsTextBufferSettings, QgsTextFormat, QgsVectorLayer,
                        QgsVectorLayerSimpleLabeling)
@@ -124,6 +124,24 @@ def outline():
     layer.renderer().setSymbol(QgsFillSymbol.createSimple(
         {"style": "no", "outline_color": "#7a1f4b", "outline_width": "0.5", "outline_style": "dash"}))
     return layer
+
+
+def scheme():
+    """The made-up flood scheme, {the panel's name for it: layer}: see reel_prep.py."""
+    path = os.path.join(CARLISLE, "scheme.gpkg")
+    looks = (
+        ("WALLS", "walls", "Flood wall (made up)", QgsLineSymbol, {"line_color": "#b3261e", "line_width": "1.3"}),
+        ("GROUND", "ground", "Lowered floodplain (made up)", QgsFillSymbol,
+         {"color": "46,125,50,50", "outline_color": "#1b5e20", "outline_width": "0.7"}),
+        ("CULVERTS", "culverts", "Flapped outfall (made up)", QgsLineSymbol,
+         {"line_color": "#f9a825", "line_width": "1.8"}))
+    layers = {}
+    for key, table, name, symbol, look in looks:
+        layer = QgsVectorLayer("%s|layername=%s" % (path, table), name, "ogr")
+        assert layer.isValid(), name
+        layer.renderer().setSymbol(symbol.createSimple(look))
+        layers[key] = layer
+    return layers
 
 
 def load_carlisle(name):
