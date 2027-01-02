@@ -16,8 +16,8 @@ about=Drives the LISFLOOD-FP 2D hydraulic flood model from QGIS. Builds the mode
     surface-water flood forecast web page driven by Open-Meteo rainfall forecasts.
     Sensitivity tests run the model over a range of roughness and inflow, and
     calibrate it against an observed flood extent, scoring each run with accuracy,
-    precision and bias statistics. Flood walls, ponds, leaky dams and sustainable
-    drainage areas can be added from vector layers, and the flood compared with and
+    precision and bias statistics. Flood walls, culverts, ponds, leaky dams, ground
+    changes and sustainable drainage areas can be added from vector layers, and the flood compared with and
     without them. A finished run can be exported as a 3D web page
     that shows the water flowing, with particles drifting on its surface.
     The plugin does not distribute LISFLOOD-FP itself; it compiles or locates a copy
@@ -32,6 +32,8 @@ changelog=
     - Flood features: add walls, ponds, leaky dams, and SuDS or land-use areas from
       vector layers, with heights, depths, roughness and infiltration read from fields.
       A check layer shows which cell sides are blocked
+    - Openings in walls: culverts, flap valves, flow controls, spillways and gaps
+    - Ground changes: raise or lower land, remove banks, and cut relief channels
     - Compare with and without: a button in the panel, and a Processing algorithm, that
       run the model twice and give a map of the change in depth and a table of peak
       outflow, its time, the water held and the flooded area

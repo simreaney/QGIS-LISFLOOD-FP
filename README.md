@@ -19,7 +19,7 @@ plugin runs the model and maps the flood.
 | ![A flood map predicted by the emulator](docs/images/tile-emulator.png) | ![The forecast web page](docs/images/tile-forecast.png) |
 | **Skip the wait.** An [emulator](docs/emulator.md) predicts new flood maps in about a second. | **Forecast.** Put a [live flood forecast](docs/forecast-page.md) on the web. |
 
-**Test a flood scheme.** Add [walls, ponds, leaky dams and SuDS](docs/features.md) from your own layers,
+**Test a flood scheme.** Add [walls, culverts, ponds, leaky dams and SuDS](docs/features.md) from your own layers,
 and compare the flood with and without them.
 
 ## Get started

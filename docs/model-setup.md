@@ -66,7 +66,7 @@ halves differ, the model drops the tributary's flow without a message.
 Channel flow is in **m³/s** and the plugin passes it on unchanged. A channel and a boundary cannot
 share one time series, because they need different units.
 
-## Walls, ponds, leaky dams and SuDS
+## Walls, ponds, culverts, ground changes and SuDS
 
 See [Flood features](features.md).
 
