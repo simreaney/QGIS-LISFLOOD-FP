@@ -740,6 +740,19 @@ def test_compare_with_and_without_features():
     check(np.isnan(change[6:8, 10:13]).all(), "pond cells should have no value")
     check(change[4, 19] > 0.1, "deeper behind a dam")
 
+    # digging at the edge of the model must not move the automatic outflow in one run
+    edge = dict(base, SIM_TIME=300, AUTO_OUTFLOW=True, FOLDER=os.path.join(work, "edge"),
+                EDGE_BOUNDARIES=["W", "40", "50", "QFIX", "1.0"],
+                GROUND=_layer("Polygon", ["change"], [
+                    ("POLYGON((560 70, 600 70, 600 90, 560 90, 560 70))", -3.0)]))
+    log = _Log()
+    processing.run("lisfloodfp:comparefeatures", edge, feedback=log)
+    bcs = [open(os.path.join(edge["FOLDER"], "runs", r, "bc.bci")).read()
+           for r in ("without", "with")]
+    check("FREE" in bcs[0] and bcs[0] == bcs[1], "boundaries differ:\n%s\n%s" % tuple(bcs))
+    check(sum("lowest edge cell is now" in m for m in log.messages) == 1,
+          "the user should hear that the features moved the lowest edge cell")
+
     log = _Log()
     processing.run("lisfloodfp:comparefeatures", asked, feedback=log)
     check(sum("Reused" in m for m in log.messages) == 2, "unchanged runs were not reused")

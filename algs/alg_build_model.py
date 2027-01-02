@@ -405,6 +405,12 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         rasterprep.write_grid(dem_layer, spec, crs, dem_path, resample=resample)
         written.append(dem_path)
         par.set("DEMfile", "dem.asc")
+        # Placed on the ground as it was, so that models with and without the features
+        # drain through the same opening.
+        outflow = None
+        if self.parameterAsBoolean(parameters, self.AUTO_OUTFLOW, context):
+            width = self.parameterAsInt(parameters, self.AUTO_OUTFLOW_WIDTH, context) or 1
+            outflow = self._auto_outflow(dem_path, spec, width, feedback)
 
         planned = self._read_features(parameters, context, crs, feedback)
         # What decides the solver path comes from the layers even when the features are
@@ -422,6 +428,8 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             pond_water, groups = shaped.start, shaped.groups
             if not np.array_equal(shaped.terrain, original, equal_nan=True):
                 rasterprep.write_array(FF.with_nodata(shaped.terrain), spec, crs, dem_path)
+                if outflow is not None:
+                    self._warn_if_lowest_moved(original, shaped.terrain, spec, feedback)
 
         manning = self.parameterAsRasterLayer(parameters, self.MANNING, context)
         n_value = self.parameterAsDouble(parameters, self.MANNING_VALUE, context)
@@ -476,11 +484,8 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         series = self._read_series(parameters, context, feedback, spec)
         points = self._read_points(parameters, context, crs, spec, feedback)
         edges = self._read_edges(parameters, context, spec, feedback)
-        if self.parameterAsBoolean(parameters, self.AUTO_OUTFLOW, context):
-            width = self.parameterAsInt(parameters, self.AUTO_OUTFLOW_WIDTH, context) or 1
-            outflow = self._auto_outflow(dem_path, spec, width, feedback)
-            if outflow is not None:
-                edges = [outflow] + list(edges)
+        if outflow is not None:
+            edges = [outflow] + list(edges)
         river_segments = self._read_river(parameters, context, crs, spec, series, feedback)
         if river_segments and roughness:
             river_segments = scale_roughness(river_segments, roughness)
@@ -900,6 +905,20 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
                 "NODATA (which LISFLOOD-FP treats as a wall); the opening was narrowed "
                 "to fit." % (width, actual))
         return outflow
+
+    @staticmethod
+    def _warn_if_lowest_moved(before, after, spec, feedback):
+        found = BC.lowest_edge_cell(spec, after, gridio.NODATA)
+        if found is None or found == BC.lowest_edge_cell(spec, before, gridio.NODATA):
+            return
+        edge, row, col = found
+        feedback.pushWarning(
+            "Auto outflow: the features changed the ground at the edge of the model, and the "
+            "lowest edge cell is now on the %s edge, %s %d. The outflow stays where the "
+            "ground was lowest before, so that models with and without the features match. "
+            "Add an edge boundary there if water should leave by it."
+            % (edge, "column" if edge in "NS" else "row",
+               (col if edge in "NS" else row) + 1))
 
     def _infiltration(self, par, parameters, context, deck, spec, crs, resample,
                       written, feedback, areas=None):

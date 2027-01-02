@@ -33,6 +33,8 @@ You can place a boundary in three ways:
 
 Auto outflow looks at the **edge** of the DEM. It does not look for the lowest cell inside it.
 
+It uses the ground **before** any [flood features](features.md) change it.
+
 The **time series table** has `name`, `time` and `value` columns. In the panel, times are in
 seconds.
 

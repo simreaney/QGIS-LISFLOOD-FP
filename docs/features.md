@@ -176,6 +176,10 @@ Each line carries its crest level and width. The file is `structures.geojson` in
 Press **Compare with and without**. The plugin runs the model **twice**, and changes nothing else
 between the two runs.
 
+**Auto outflow** stays in the same place in both runs, even if a feature lowers the ground at the edge of
+the model. If a relief channel should drain out of the model, add an **edge boundary** where it
+leaves. The plugin warns you when this matters.
+
 You get:
 
 - a **map** of the change in maximum depth. Blue is shallower and red is deeper;
