@@ -97,7 +97,7 @@ class ParFile(object):
                 par._entries[canon or name] = value
         return par
 
-    def _effective(self):
+    def effective(self):
         """The entries as the model will see them, extra lines included.
 
         The free-form extra lines are written last and the model lets the final
@@ -213,6 +213,46 @@ class ParFile(object):
                 out.append(Issue(LEVEL_INFO, needs,
                                  "No %s: any QVAR/HVAR boundary would be disabled." % needs))
         out.extend(self._check_infiltration())
+        out.extend(self._check_structures())
+        return out
+
+    def _check_structures(self):
+        """Weirs, 1D channels and rain masks that a solver would drop or get wrong.
+
+        Found by running LISFLOOD-FP 8.2. FV1 and DG2 never look at the weir file. Roe
+        applies the weir flow but not its momentum, and water piles up beside the
+        structure. The sub-grid solver does not solve a 1D channel at all: its inflow
+        is zero. Within sub-grid *channels* a weir is bypassed and a bridge loses
+        water, because CheckSubGrid (lisflood_processing.cpp:87) leaves the column out
+        of the index it looks weirs up with.
+        """
+        effective = self.effective()
+        out = []
+        if "weirfile" in effective:
+            for solver, problem in (
+                    ("fv1", "ignores weirs, so the run would have no walls or dams"),
+                    ("dg2", "ignores weirs, so the run would have no walls or dams"),
+                    ("Roe", "gives wrong water levels beside weirs"),
+                    ("Roe_slow", "gives wrong water levels beside weirs")):
+                if solver in effective:
+                    out.append(Issue(LEVEL_ERROR, "weirfile",
+                                     "The %s solver %s. Use the acceleration solver."
+                                     % (solver, problem)))
+            if "SGCwidth" in effective:
+                out.append(Issue(LEVEL_WARN, "weirfile",
+                                 "LISFLOOD-FP 8.2 does not apply weirs and bridges "
+                                 "correctly in sub-grid channels (`SGCwidth`): the channel "
+                                 "flows past them, or loses water. Check the results "
+                                 "there."))
+        if "riverfile" in effective and self._sgc_on():
+            out.append(Issue(LEVEL_ERROR, "riverfile",
+                             "The sub-grid model does not solve a 1D channel network, so "
+                             "the river and its inflow would be missing from the run."))
+        if "rainfallmask" in effective:
+            out.append(Issue(LEVEL_WARN, "rainfallmask",
+                             "LISFLOOD-FP 8.2 reads `rainfallmask` as a constant inflow in "
+                             "m3/s to each cell, which replaces the rainfall series. It is "
+                             "not a multiplier, and only the sub-grid model reads it."))
         return out
 
     def _check_infiltration(self):
@@ -224,7 +264,7 @@ class ParFile(object):
         uniform rate, which is zero unless `infiltration` is also set. The FV1 and DG2
         solvers apply neither.
         """
-        effective = self._effective()
+        effective = self.effective()
         rate, grid = "infiltration" in effective, "infilfile" in effective
         if not (rate or grid):
             return []
@@ -266,7 +306,7 @@ class ParFile(object):
     SGC_SWITCHES = ("SGCwidth", "SGC_enable", "SGCp", "SGCr")
 
     def _sgc_on(self):
-        effective = self._effective()
+        effective = self.effective()
         return any(k in effective for k in self.SGC_SWITCHES)
 
     # -- writing ---------------------------------------------------------

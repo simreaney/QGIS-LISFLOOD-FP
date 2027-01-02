@@ -189,10 +189,14 @@ def read_grid_values(path):
     return arr, nodata
 
 
-def write_constant(spec, value, crs, out_path, decimal_precision=3):
-    """Write a uniform grid on `spec` (used for a constant Manning's n or rain mask)."""
+def write_array(array, spec, crs, out_path, decimal_precision=3):
+    """Write an array, north row first, as an ESRI ASCII grid on `spec`."""
+    nrows, ncols = array.shape
+    if (nrows, ncols) != (spec.nrows, spec.ncols):
+        raise RasterPrepError("The array is %dx%d but the model grid is %dx%d."
+                              % (ncols, nrows, spec.ncols, spec.nrows))
     drv = gdal.GetDriverByName("MEM")
-    mem = drv.Create("", spec.ncols, spec.nrows, 1, gdal.GDT_Float32)
+    mem = drv.Create("", spec.ncols, spec.nrows, 1, gdal.GDT_Float64)
     mem.SetGeoTransform(gridio.geotransform(spec))
     if crs is not None:
         srs = osr.SpatialReference()
@@ -200,13 +204,20 @@ def write_constant(spec, value, crs, out_path, decimal_precision=3):
         mem.SetProjection(srs.ExportToWkt())
     band = mem.GetRasterBand(1)
     band.SetNoDataValue(gridio.NODATA)
-    band.Fill(float(value))
+    band.WriteArray(array)
     gdal.Translate(out_path, mem, format="AAIGrid",
                    creationOptions=["DECIMAL_PRECISION=%d" % int(decimal_precision)])
     mem = None
     if crs is not None:
         gridio.write_prj(os.path.splitext(out_path)[0] + ".prj", crs_to_esri_wkt(crs))
     return out_path
+
+
+def write_constant(spec, value, crs, out_path, decimal_precision=3):
+    """Write a uniform grid on `spec` (used for a constant Manning's n or rain mask)."""
+    import numpy as np
+    return write_array(np.full((spec.nrows, spec.ncols), float(value)), spec, crs,
+                       out_path, decimal_precision)
 
 
 def check_alignment(paths, reference_spec):

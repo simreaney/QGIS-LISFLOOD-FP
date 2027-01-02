@@ -257,6 +257,218 @@ def test_infiltration_is_refused_where_the_model_would_drop_it():
     check(False, "a deck with infiltration on the FV1 solver was accepted")
 
 
+def _layer(kind, fields, rows, epsg=27700):
+    """A memory layer from rows of (WKT in EPSG:27700, value, value...)."""
+    from qgis.core import QgsCoordinateTransform
+    layer = QgsVectorLayer("%s?crs=EPSG:%d" % (kind, epsg), "features", "memory")
+    layer.dataProvider().addAttributes([
+        QgsField(f, QVariant.Double) for f in fields])
+    layer.updateFields()
+    for wkt, *values in rows:
+        f = QgsFeature(layer.fields())
+        geom = QgsGeometry.fromWkt(wkt)
+        if epsg != 27700:
+            geom.transform(QgsCoordinateTransform(
+                QgsCoordinateReferenceSystem("EPSG:27700"), layer.crs(),
+                QgsProject.instance()))
+        f.setGeometry(geom)
+        f.setAttributes(list(values))
+        layer.dataProvider().addFeature(f)
+    QgsProject.instance().addMapLayer(layer, False)
+    return layer
+
+
+def _flume(work, slope=0.0, banks=None, nx=40, ny=9, cs=10.0):
+    """A flume falling to the east, at the origin of the British grid."""
+    import numpy as np
+    dem = _dem(work, nx, ny, cs, 0.0, 0.0, lambda xx, yy: 10.0 + (nx - 1 - xx) * cs * slope
+               + (np.where(yy == ny // 2, 0.0, banks) if banks else 0.0))
+    QgsProject.instance().addMapLayer(dem, False)
+    return {"DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+            "MANNING_VALUE": 0.03, "SOLVER": 0, "OUTPUTS": [0]}
+
+
+def _stage(deck):
+    """The last depth recorded at each stage point."""
+    with open(os.path.join(deck, "results", "res.stage")) as fh:
+        rows = [line.split() for line in fh]
+    return [float(v) for v in [r for r in rows if r][-1][1:]]
+
+
+def _stage_points(*points):
+    return _layer("Point", [], [("POINT(%g %g)" % p,) for p in points])
+
+
+def _refused(why, **parameters):
+    import processing
+    from qgis.core import QgsProcessingException
+    parameters["OUTPUT"] = tempfile.mkdtemp(prefix="lf_it_refuse_")
+    try:
+        processing.run("lisfloodfp:buildmodel", parameters)
+    except QgsProcessingException as exc:
+        check(why in str(exc), "the refusal should mention %r: %s" % (why, exc))
+        return
+    check(False, "a deck that should be refused (%s) was accepted" % why)
+
+
+def test_wall_holds_then_overtops():
+    """Nothing passes a wall below its crest; above it, the flow is the weir equation's."""
+    import processing
+    from lisflood_fp.core import features as F
+    work = tempfile.mkdtemp(prefix="lf_it_wall_")
+    base = _flume(work)
+    # slightly askew, and in another CRS, so that reading the layer is tested too
+    wall = _layer("LineString", ["height"], [("LINESTRING(202 -5, 198 95)", 0.5)], 4326)
+    base.update({"WALLS": wall, "STAGE_POINTS": _stage_points((155, 45), (245, 45)),
+                 "EDGE_BOUNDARIES": ["W", "0", "90", "QFIX", "2.0",
+                                     "E", "0", "90", "FREE", ""]})
+    held = os.path.join(work, "held")
+    # 6000 m3 over the 18000 m2 behind a 3 m wall stands 0.33 m deep
+    processing.run("lisfloodfp:simulate", dict(
+        base, SIM_TIME=3000, EDGE_BOUNDARIES=["W", "0", "90", "QFIX", "2.0"], OUTPUT=held,
+        WALLS=_layer("LineString", ["height"], [("LINESTRING(200 -5, 200 95)", 3.0)])))
+    up, down = _stage(held)
+    volume = float(_mass(held)[-1][5])
+    check(down == 0.0 and up > 0.3, "the wall leaked: %g m behind, %g m beyond" % (up, down))
+    check(abs(volume - 6000.0) < 10.0, "%.1f m3 held of 6000 put in" % volume)
+
+    deck = os.path.join(work, "over")
+    processing.run("lisfloodfp:simulate", dict(base, SIM_TIME=12000, OUTPUT=deck))
+    rows = open(os.path.join(deck, "structures.weir")).read().splitlines()
+    check(rows[0] == str(len(rows) - 1) == "9", "the wall crosses 9 rows:\n%s" % rows)
+    up, down = _stage(deck)
+    width = sum(float(r.split()[6]) for r in rows[1:])
+    theory = 0.5 + (2.0 / (F.WEIR_COEFFICIENT * width)) ** (2 / 3.0)
+    check(abs(up - theory) < 0.01, "depth behind the wall %.3f, not %.3f" % (up, theory))
+    check(abs(float(_mass(deck)[-1][10])) < 1.0, "volume error")
+    faces = QgsVectorLayer(os.path.join(deck, "structures.geojson"), "check", "ogr")
+    check(faces.isValid() and faces.featureCount() == 9
+          and faces.crs().authid() == "EPSG:27700", "the check layer does not load")
+    box = faces.extent()
+    check(box.xMinimum() >= 190 and box.xMaximum() <= 210 and box.height() == 90.0)
+    print("  wall: held %.0f m3, then overtopped at %.3f m (theory %.3f) OK"
+          % (volume, up, theory))
+
+
+def test_pond_on_a_slope_keeps_its_volume():
+    """A pond holds area x depth even where the ground falls 2 m across it."""
+    import processing
+    work = tempfile.mkdtemp(prefix="lf_it_pond_")
+    base = _flume(work, slope=0.05, ny=15)
+    # 42 x 31 m, off the cells' edges; and one a twentieth of a cell
+    ponds = _layer("Polygon", ["depth", "water"], [
+        ("POLYGON((103 52, 145 52, 145 83, 103 83, 103 52))", 1.2, 1.2),
+        ("POLYGON((301 51, 303 51, 303 53.5, 301 53.5, 301 51))", 2.0, 2.0)])
+    expected = 42 * 31 * 1.2 + 5 * 2.0
+    for name, extra in (("plain", {}), ("subgrid", {"EXTRA_PAR": "SGC_enable"})):
+        deck = os.path.join(work, name)
+        processing.run("lisfloodfp:simulate", dict(
+            base, PONDS=ponds, SIM_TIME=3600, OUTPUT=deck,
+            EDGE_BOUNDARIES=["E", "0", "150", "FREE", ""], **extra))
+        rows = _mass(deck)
+        first, last = float(rows[0][5]), float(rows[-1][5])
+        check(abs(first - expected) < 2.0, "%s: starts with %.1f m3, not %.1f"
+              % (name, first, expected))
+        check(abs(last - expected) < 2.0, "%s: %.1f m3 left of %.1f" % (name, last, expected))
+    # a bund on ground that has not been dug
+    deck = os.path.join(work, "bund")
+    processing.run("lisfloodfp:simulate", dict(
+        base, SIM_TIME=3600, OUTPUT=deck, EDGE_BOUNDARIES=["E", "0", "150", "FREE", ""],
+        PONDS=_layer("Polygon", ["depth", "bund", "water"], [
+            ("POLYGON((100 50, 120 50, 120 70, 100 70, 100 50))", None, 0.8, 0.5)])))
+    rows = _mass(deck)
+    check(abs(float(rows[0][5]) - 100.0) < 1.0 and abs(float(rows[-1][5]) - 100.0) < 1.0,
+          "0.5 m over the lower 200 m2 is 100 m3, not %s then %s" % (rows[0][5], rows[-1][5]))
+    print("  pond on a 5%% slope: %.1f m3 kept (area x depth %.1f), bund holds OK"
+          % (last, expected))
+
+
+def test_leaky_dam_backs_the_stream_up():
+    """Below its crest, a dam passes what its slot passes."""
+    import processing
+    from lisflood_fp.core import features as F
+    work = tempfile.mkdtemp(prefix="lf_it_leaky_")
+    base = _flume(work, slope=0.005, banks=3.0)
+    dams = _layer("LineString", ["height", "gap", "leak"],
+                  [("LINESTRING(200 22, 200 68)", 1.0, 0.1, 10.0)])
+    brim = F.leaky_discharge(1.0, 0.0, 1.0, 0.1, 10.0, [0.0], [9.2])
+    q = 0.6 * brim
+    deck = os.path.join(work, "deck")
+    processing.run("lisfloodfp:simulate", dict(
+        base, LEAKY_DAMS=dams, SIM_TIME=10000, OUTPUT=deck,
+        STAGE_POINTS=_stage_points((195, 45)),
+        EDGE_BOUNDARIES=["W", "40", "50", "QFIX", "%.6f" % q, "E", "0", "90", "FREE", ""]))
+    up = _stage(deck)[0]
+    theory = (q / brim) ** (2 / 3.0)
+    check(abs(up - theory) < 0.02, "upstream depth %.3f, slot equation %.3f" % (up, theory))
+    last = _mass(deck)[-1]
+    check(abs(float(last[8]) - q) < 0.02 * q, "the stream should flow on: %s" % last[8])
+    print("  leaky dam: %.2f m3/s backs up to %.3f m (theory %.3f) OK" % (q, up, theory))
+
+
+def test_areas_change_infiltration_and_roughness():
+    """Only the polygon infiltrates, by area; roughness blends by share of the cell."""
+    import numpy as np
+    import processing
+    from lisflood_fp.gis.features import read_ground
+    work = tempfile.mkdtemp(prefix="lf_it_areas_")
+    cs, n, depth = 10.0, 20, 0.1
+    dem, start = _ponded_basin(work, cs, n, 0.0, 0.0, depth)
+    areas = _layer("Polygon", ["manning", "infil"], [
+        ("POLYGON((0 0, 200 0, 200 45, 0 45, 0 0))", 0.1, 20.0),
+        ("POLYGON((0 100, 50 100, 50 150, 0 150, 0 100))", None, 0.0)])
+    deck = os.path.join(work, "deck")
+    processing.run("lisfloodfp:simulate", {
+        "DEM": dem, "CRS": QgsCoordinateReferenceSystem("EPSG:27700"),
+        "MANNING_VALUE": 0.03, "ROUGHNESS_SCALE": 2.0, "START_DEPTH": start,
+        "INFILTRATION": 2.0, "AREAS": areas, "SIM_TIME": 3600, "SOLVER": 0,
+        "OUTPUTS": [0], "OUTPUT": deck})
+    manning = read_ground(os.path.join(deck, "manning.asc"))
+    check(np.allclose(manning[-4:], 0.2) and np.allclose(manning[:-5], 0.06)
+          and np.allclose(manning[-5], 0.13), "roughness: %s" % manning[:, 0])
+    infil = read_ground(os.path.join(deck, "infil.asc"))
+    check(np.allclose(infil[-4:], 20) and np.allclose(infil[-5], 11)
+          and np.allclose(infil[5:10, :5], 0) and np.allclose(infil[:5], 2), str(infil[:, 0]))
+    row = _mass(deck)[-1]
+    t, lost = float(row[0]), depth * (n * cs) ** 2 - float(row[5])
+    expected = infil.sum() * cs ** 2 / 3.6e6 * t
+    check(abs(lost - expected) < 0.01 * expected, "lost %.1f m3, not %.1f" % (lost, expected))
+    print("  areas: %.1f m3 infiltrated (expected %.1f), roughness blended OK"
+          % (lost, expected))
+
+
+def test_features_are_refused_where_the_model_would_lose_them():
+    from lisflood_fp.algs.alg_build_model import SOLVERS
+    solver = {key: i for i, (key, _) in enumerate(SOLVERS)}
+    work = tempfile.mkdtemp(prefix="lf_it_refused_")
+    base = dict(_flume(work), SIM_TIME=100)
+    line = "LINESTRING(200 -5, 200 95)"
+    wall = _layer("LineString", ["height"], [(line, 1.0)])
+    for key in ("fv1", "Roe", "diffusive"):
+        _refused(key, **dict(base, WALLS=wall, SOLVER=solver[key]))
+    _refused("weirfile", **dict(base, WALLS=wall, EXTRA_PAR="weirfile mine.weir"))
+    _refused("no value", **dict(base, WALLS=_layer("LineString", ["height"], [(line, None)])))
+    _refused("'tall'", **dict(base, WALLS=wall, WALL_HEIGHT="tall"))
+    _refused("negative", **dict(base, PONDS=_layer(
+        "Polygon", ["depth"], [("POLYGON((50 50, 80 50, 80 80, 50 50))", -1.0)])))
+    _refused("gap", **dict(base, LEAKY_DAMS=_layer(
+        "LineString", ["height", "gap"], [(line, 1.0, 2.0)])))
+
+    rivers = QgsVectorLayer("LineString?crs=EPSG:27700&field=width:double&field=manning:double"
+                            "&field=bed_up:double&field=bed_dn:double", "river", "memory")
+    f = QgsFeature(rivers.fields())
+    f.setGeometry(QgsGeometry.fromWkt("LINESTRING(5 45, 395 45)"))
+    f.setAttributes([5.0, 0.03, 9.0, 8.0])
+    rivers.dataProvider().addFeature(f)
+    QgsProject.instance().addMapLayer(rivers, False)
+    _refused("1D channel", **dict(base, RIVER=rivers, LEAKY_DAMS=_layer(
+        "LineString", ["height"], [(line, 1.0)])))
+    area = _layer("Polygon", ["infil"], [("POLYGON((0 0, 50 0, 50 50, 0 0))", 10.0)])
+    _refused("channel network", **dict(base, RIVER=rivers, AREAS=area))
+    _refused("Acceleration", **dict(base, AREAS=area, SOLVER=solver["adaptoff"]))
+    print("  flood features: refused wherever the model would drop them OK")
+
+
 def _valley(work, n=40, cs=10.0, x0=400000.0, y0=300000.0):
     """A V-shaped valley falling to the west, so water spreads as inflow rises."""
     dem = _dem(work, n, n, cs, x0, y0,
@@ -963,6 +1175,10 @@ if __name__ == "__main__":
     for test in (test_point_inflow_hydrograph, test_channel_network_with_tributary,
                  test_infiltration_removes_the_requested_depth,
                  test_infiltration_is_refused_where_the_model_would_drop_it,
+                 test_wall_holds_then_overtops, test_pond_on_a_slope_keeps_its_volume,
+                 test_leaky_dam_backs_the_stream_up,
+                 test_areas_change_infiltration_and_roughness,
+                 test_features_are_refused_where_the_model_would_lose_them,
                  test_emulator_trains_and_predicts,
                  test_emulator_rainfall_without_a_profile_is_constant,
                  test_emulator_two_variables, test_forecast_page_export,

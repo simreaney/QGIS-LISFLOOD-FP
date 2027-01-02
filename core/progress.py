@@ -21,7 +21,8 @@ COMP_OUT = re.compile(
     r"\s*M/C:\s*(?P<ratio>[-\d.eE+]+),\s*ETot:\s*(?P<etot>[-\d.eE+]+),"
     r"\s*EFin:\s*(?P<efin>[-\d.eE+]+)")
 
-UNKNOWN_PARAM = re.compile(r"Unknown parameter ignored:\s*(\S+?)\.")
+#: SGC_enable is acted on and then reported as unknown all the same (pars.cpp:805)
+UNKNOWN_PARAM = re.compile(r"Unknown parameter ignored:\s*(?!SGC_enable\.)(\S+?)\.")
 FINISHED = re.compile(r"Total computation time:")
 
 #: Terse model errors, all of which may appear on stdout rather than stderr.

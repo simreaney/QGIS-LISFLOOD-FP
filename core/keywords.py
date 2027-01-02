@@ -107,7 +107,7 @@ KEYWORDS = {
     'qloutput':                  K('flag', 'output', 'Write flow limiter grids.'),
     'qoutput':                   K('flag', 'output', 'Write discharge grids (.Qx/.Qy). These are edge-centred.'),
     'rainfall':                  K('str', 'files', 'Uniform rainfall time series, mm/hr. A time series, not a raster.'),
-    'rainfallmask':              K('str', 'files', 'Distributed rainfall multiplier grid. Header must match the DEM exactly.'),
+    'rainfallmask':              K('str', 'files', 'Constant inflow to each cell, m3/s. Replaces the rainfall series; sub-grid model only. Header must match the DEM exactly.'),
     'rainfallrouting':           K('str', 'files', 'Legacy: rainfall time series plus routing enabled.'),
     'resettimeinit':             K('float', 'run', 'Reset time-of-initial-inundation at this time, seconds.'),
     'resroot':                   K('str', 'run', 'Results filename prefix. Default "res".'),
