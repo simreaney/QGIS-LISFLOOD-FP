@@ -119,6 +119,21 @@ def style_fraction(layer):
     return layer
 
 
+#: change in maximum depth, m: blue is shallower, red is deeper. Fixed, so maps compare.
+CHANGE_CLASSES = [(-1.0, "#053061"), (-0.3, "#4393c3"), (-0.05, "#d1e5f0"), (0.0, "#f7f7f7"),
+                  (0.05, "#fddbc7"), (0.3, "#d6604d"), (1.0, "#67001f")]
+
+
+def style_change(layer, min_change=0.01):
+    """Diverging ramp centred on no change; changes under `min_change` are transparent."""
+    renderer = QgsSingleBandPseudoColorRenderer(
+        layer.dataProvider(), 1, _shader(CHANGE_CLASSES))
+    _transparent_range(renderer, -min_change, min_change)
+    layer.setRenderer(renderer)
+    layer.triggerRepaint()
+    return layer
+
+
 def style_contingency(layer):
     """Hits, false alarms and misses as categories, with readable legend labels."""
     from qgis.core import QgsPalettedRasterRenderer
@@ -144,6 +159,38 @@ def style_elevation(layer):
     classes = [(lo + f * (hi - lo), c) for f, c in ELEV_RAMP]
     layer.setRenderer(QgsSingleBandPseudoColorRenderer(prov, 1, _shader(classes)))
     layer.triggerRepaint()
+    return layer
+
+
+#: what blocks a cell side in the check layer -> line colour
+STRUCTURE_COLOURS = (("wall", "#b30000"), ("pond rim", "#08519c"), ("leaky dam", "#8c510a"),
+                     ("spillway", "#e08214"), ("culvert", "#1b7837"))
+
+
+def load_structures(path, project=None):
+    """Load a deck's check layer, or refresh the one already in the project."""
+    from qgis.core import (QgsCategorizedSymbolRenderer, QgsLineSymbol, QgsPalLayerSettings,
+                           QgsRendererCategory, QgsVectorLayer, QgsVectorLayerSimpleLabeling)
+    project = project or QgsProject.instance()
+    for layer in project.mapLayers().values():
+        if layer.source().split("|")[0] == path:
+            layer.dataProvider().reloadData()
+            layer.triggerRepaint()
+            return layer
+    layer = QgsVectorLayer(path, "Blocked cell sides", "ogr")
+    if not layer.isValid():
+        return None
+    layer.setRenderer(QgsCategorizedSymbolRenderer("type", [
+        QgsRendererCategory(kind, QgsLineSymbol.createSimple(
+            {"line_color": colour, "line_width": "0.8"}), kind.capitalize())
+        for kind, colour in STRUCTURE_COLOURS]))
+    arrows = QgsPalLayerSettings()              # the way a flap valve lets water through
+    arrows.fieldName = ("CASE \"one_way\" WHEN 'E' THEN '\u2192' WHEN 'W' THEN '\u2190' "
+                        "WHEN 'N' THEN '\u2191' WHEN 'S' THEN '\u2193' END")
+    arrows.isExpression = True
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(arrows))
+    layer.setLabelsEnabled(True)
+    project.addMapLayer(layer)
     return layer
 
 

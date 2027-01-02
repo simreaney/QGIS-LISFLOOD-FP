@@ -24,14 +24,14 @@ from qgis.PyQt.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDockWidge
                                  QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
                                  QVBoxLayout, QWidget)
 
-from ..algs.alg_build_model import OUTPUTS, SOLVERS
+from ..algs.alg_build_model import FEATURE_INPUTS, OUTPUTS, SOLVERS
 from ..core import reanalysis as RA
 from ..core.runner import RunnerError, probe
 from ..gis import flow_page as FP
 from ..gis import gem15 as G15
 from ..gis import rainfall as RF
 from ..gis import settings
-from ..gis.loader import load_results, style_elevation
+from ..gis.loader import load_results, load_structures, style_change, style_elevation
 from ..qt_compat import enum_value, monospace_font
 from .calibration_tab import CalibrationTab
 from .emulator_tab import EmulatorTab
@@ -196,7 +196,8 @@ class LisfloodDock(QDockWidget):
             combo.setAllowEmptyFieldName(True)
             self.river_fields[key] = (combo, default)
             form.addRow(label, combo)
-        self.river_layer.layerChanged.connect(self._river_layer_changed)
+        self.river_layer.layerChanged.connect(
+            lambda layer: self._preselect(self.river_fields, layer))
         note = QLabel(self.tr(
             "Each line is one channel segment. Junctions are found automatically: a "
             "segment ending on another is snapped to it and both sides written. "
@@ -204,6 +205,8 @@ class LisfloodDock(QDockWidget):
         note.setWordWrap(True)
         form.addRow(note)
         outer.addWidget(box)
+
+        outer.addWidget(self._features_box())
 
         # rainfall
         box = QGroupBox(self.tr("Rainfall"))
@@ -314,6 +317,57 @@ class LisfloodDock(QDockWidget):
         outer.addLayout(row)
         outer.addStretch()
         return page
+
+    def _features_box(self):
+        """One picker for each feature layer. A layer's fields show once it is chosen."""
+        box = QGroupBox(self.tr("Flood features (optional)"))
+        vbox = QVBoxLayout(box)
+        note = QLabel(self.tr(
+            "Heights and depths are in metres, measured from the ground. Build the deck, "
+            "then show the blocked cell sides to check them against your lines."))
+        note.setWordWrap(True)
+        vbox.addWidget(note)
+        self.feature_layers = {}
+        for name, label, kind, fields in FEATURE_INPUTS:
+            picker = QgsMapLayerComboBox()
+            picker.setFilters(QgsMapLayerProxyModel.LineLayer if kind == "line"
+                              else QgsMapLayerProxyModel.PolygonLayer)
+            picker.setAllowEmptyLayer(True)
+            picker.setCurrentIndex(0)
+            vbox.addWidget(QLabel(self.tr(label)))
+            vbox.addWidget(picker)
+            holder = QWidget()
+            form = QFormLayout(holder)
+            form.setContentsMargins(16, 0, 0, 6)
+            form.setRowWrapPolicy(enum_value(QFormLayout, "RowWrapPolicy.WrapLongRows",
+                                             "WrapLongRows"))
+            combos = {}
+            for field, text, default in fields:
+                combo = QgsFieldComboBox()
+                combo.setAllowEmptyFieldName(True)
+                combos[field] = (combo, default)
+                form.addRow(self.tr(text), combo)
+            holder.setVisible(False)
+            vbox.addWidget(holder)
+            self.feature_layers[name] = (picker, combos)
+
+            def changed(layer, combos=combos, holder=holder):
+                self._preselect(combos, layer)
+                holder.setVisible(layer is not None)
+            picker.layerChanged.connect(changed)
+        row = QHBoxLayout()
+        self.faces_button = QPushButton(self.tr("Show blocked cell sides"))
+        self.faces_button.setEnabled(False)
+        self.faces_button.clicked.connect(self._show_faces)
+        self.compare_button = QPushButton(self.tr("Compare with and without"))
+        self.compare_button.setToolTip(self.tr(
+            "Runs the model twice, without and then with these features, and maps the "
+            "change in depth. Saved in the 'comparison' folder of the deck folder."))
+        self.compare_button.clicked.connect(self._compare_features)
+        row.addWidget(self.faces_button); row.addWidget(self.compare_button)
+        vbox.addLayout(row)
+        self._comparison = None
+        return box
 
     def _run_tab(self):
         page = QWidget()
@@ -532,9 +586,10 @@ class LisfloodDock(QDockWidget):
             widget.setSpecialValueText(tip)
         return widget
 
-    def _river_layer_changed(self, layer):
+    @staticmethod
+    def _preselect(fields, layer):
         """Point the field pickers at the chosen layer and preselect the usual names."""
-        for key, (combo, default) in self.river_fields.items():
+        for combo, default in fields.values():
             combo.setLayer(layer)
             if layer is None:
                 continue
@@ -615,6 +670,13 @@ class LisfloodDock(QDockWidget):
         if require_deck:
             params["OUTPUT"] = deck
         params.update(river_params)
+        for name, (picker, combos) in self.feature_layers.items():
+            if picker.currentLayer() is not None:
+                params[name] = picker.currentLayer()
+                # a field left blank is passed on as blank: the algorithm would otherwise
+                # fall back on a field that has the usual name
+                params.update((field, combo.currentField())
+                              for field, (combo, _default) in combos.items())
         if self.extent_box.isChecked():
             params["EXTENT"] = self.extent_box.outputExtent()
         for key, combo in (("MANNING", self.manning_combo),
@@ -646,6 +708,7 @@ class LisfloodDock(QDockWidget):
         self._deck = built
         self._append(self.tr("Deck written to %s") % built["DECK_FOLDER"], 0)
         self.load_button.setEnabled(True)
+        self.faces_button.setEnabled(os.path.exists(self._faces_path()))
         if run:
             self._start(built)
 
@@ -671,17 +734,20 @@ class LisfloodDock(QDockWidget):
         self.progress.setValue(0)
         self.cancel_button.setEnabled(True)
         self.run_button.setEnabled(False)
+        self.compare_button.setEnabled(False)
         self.status.setText(self.tr("Running..."))
         QgsApplication.taskManager().addTask(task)
 
     def _cancel(self):
-        if self.task is not None:
-            self.task.cancel()
+        task = self.task or (self._comparison and self._comparison[1])
+        if task:
+            task.cancel()
             self.status.setText(self.tr("Cancelling..."))
 
     def _finished(self):
         self.cancel_button.setEnabled(False)
         self.run_button.setEnabled(True)
+        self.compare_button.setEnabled(True)
         result = getattr(self.task, "result", None)
         if result is None:
             self.status.setText(self.tr("Run did not finish."))
@@ -708,6 +774,71 @@ class LisfloodDock(QDockWidget):
             project=QgsProject.instance(),
             group_name="LISFLOOD-FP: %s" % (par.get("resroot") or "res"))
         self._append(self.tr("Loaded %d layer(s).") % len(layers), 0)
+
+    # -- flood features --------------------------------------------------
+    def _faces_path(self):
+        return os.path.join(self._deck["DECK_FOLDER"], "structures.geojson")
+
+    def _show_faces(self):
+        if load_structures(self._faces_path()) is None:
+            self._append(self.tr("Could not open %s.") % self._faces_path(), 2)
+
+    def _compare_features(self):
+        """Run the model without and with the features, as a background task."""
+        try:
+            params = self._collect()
+            if not any(name in params for name in self.feature_layers):
+                raise ValueError(self.tr("Choose at least one layer of flood features."))
+        except ValueError as exc:
+            self.iface.messageBar().pushMessage("LISFLOOD-FP", str(exc),
+                                                level=Qgis.Warning, duration=6)
+            return
+        params["FOLDER"] = os.path.join(params.pop("OUTPUT"), "comparison")
+        for key in ("OUTPUTS", "SAVEINT"):          # the comparison sets its own
+            params.pop(key)
+        params["THREADS"] = self.threads.value()
+        alg = QgsApplication.processingRegistry().createAlgorithmById(
+            "lisfloodfp:comparefeatures")
+        if alg is None:
+            self._append(self.tr("The comparison algorithm is not available."), 2)
+            return
+        context = QgsProcessingContext()
+        context.setProject(QgsProject.instance())
+        feedback = TaskFeedback()
+        queued = enum_value(Qt, "ConnectionType.QueuedConnection", "QueuedConnection")
+        feedback.logged.connect(self._append, queued)
+        feedback.progressChanged.connect(self._compare_progress, queued)
+        task = QgsProcessingAlgRunnerTask(alg, params, context, feedback)
+        task.executed.connect(self._compared)
+        # the task, its context and feedback must outlive this call
+        self._comparison = (alg, task, context, feedback)
+        self.compare_button.setEnabled(False)
+        self.run_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.log.clear()
+        self.progress.setValue(0)
+        self.tabs.setCurrentIndex(1)
+        self.status.setText(self.tr("Comparing: two runs, without and with the features."))
+        QgsApplication.taskManager().addTask(task)
+
+    def _compare_progress(self, value):
+        self.progress.setValue(int(value))
+
+    def _compared(self, ok, results):
+        self._comparison = None
+        self.compare_button.setEnabled(True)
+        self.run_button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
+        path = (results or {}).get("CHANGE")
+        if not ok or not path:
+            self.status.setText(self.tr("The comparison did not finish; see the messages."))
+            return
+        self.progress.setValue(100)
+        self.status.setText(self.tr("Comparison finished. The table is in the log and in %s")
+                            % results["TABLE"])
+        layer = QgsRasterLayer(path, self.tr("Change in maximum depth (m)"), "gdal")
+        if layer.isValid():
+            QgsProject.instance().addMapLayer(style_change(layer))
 
     # -- flow animation --------------------------------------------------
     def _flow_results(self):

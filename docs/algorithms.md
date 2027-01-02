@@ -15,6 +15,7 @@ models, in batch, in Python or from a terminal.
 | **Run** | |
 | `lisfloodfp:runmodel` | Runs an existing `.par` file. |
 | `lisfloodfp:simulate` | Builds and runs in one step. |
+| `lisfloodfp:comparefeatures` | Runs a model [with and without its flood features](features.md#compare-with-and-without). |
 | `lisfloodfp:loadresults` | Loads output grids as styled layers. |
 | `lisfloodfp:exportflow` | Exports a run as a [3D animation](flow-animation.md). |
 | **Calibrate** | |

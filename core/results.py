@@ -21,7 +21,7 @@ import glob
 import os
 import re
 
-from .progress import scan_mass
+from .progress import UNKNOWN_PARAM, scan_mass
 
 #: extension -> (label, kind) where kind drives styling
 RASTER_KINDS = {
@@ -128,7 +128,7 @@ def adjudicate(results_dir, resroot, sim_time, exit_code, crashed=False, log_lin
     crashed = bool(crashed) or died_on_signal(exit_code)
     text = "\n".join(log_lines)
 
-    typos = sorted(set(re.findall(r"Unknown parameter ignored:\s*(\S+?)\.", text)))
+    typos = sorted(set(UNKNOWN_PARAM.findall(text)))
     for t in typos:
         warnings.append(
             "The parameter %r was ignored because LISFLOOD-FP does not recognise it. "

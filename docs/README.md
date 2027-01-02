@@ -18,6 +18,7 @@ After that, read the page you need.
 |---|---|
 | [Terrain](terrain.md) | Your own DEM, or the GEM-15 download. |
 | [Model set-up](model-setup.md) | Roughness, boundaries, channels, infiltration and solvers. |
+| [Flood features](features.md) | Walls, culverts, ponds, leaky dams, ground changes and SuDS, and a with/without comparison. |
 | [Rainfall](rainfall.md) | Typed-in storms, and past events from ERA5-Land or ERA5. |
 | [Running and results](results.md) | The Run tab, the result layers, and the files on disk. |
 
@@ -34,7 +35,7 @@ After that, read the page you need.
 
 | Page | What it covers |
 |---|---|
-| [Processing algorithms](algorithms.md) | All 14 algorithms, and how to run them from a terminal. |
+| [Processing algorithms](algorithms.md) | All 15 algorithms, and how to run them from a terminal. |
 | [Limits and references](reference.md) | What the plugin does not support, licences, and papers to cite. |
 
 ## About the pictures

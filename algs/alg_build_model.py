@@ -2,6 +2,7 @@
 
 import os
 
+import numpy as np
 from qgis.core import (QgsCoordinateTransform, QgsProcessingException,
                        QgsProcessingParameterBoolean, QgsProcessingParameterCrs,
                        QgsProcessingParameterEnum, QgsProcessingParameterExtent,
@@ -12,9 +13,11 @@ from qgis.core import (QgsCoordinateTransform, QgsProcessingException,
                        QgsProcessing)
 
 from ..core import bc as BC
+from ..core import features as F
 from ..core import gridio
 from ..core.river import scale_roughness, write_river
 from ..core.par import ParFile
+from ..gis import features as FF
 from ..gis import rasterprep
 from ..gis.vectorprep import VectorPrepError, build_river
 from ..qt_compat import advanced_flag, distance_unit_meters
@@ -35,6 +38,38 @@ OUTPUTS = [
     ("discharge", "Discharge (.Qx/.Qy)"),
     ("hazard", "Hazard grids"),
 ]
+#: the flood feature layers and their fields: (parameter, label, geometry,
+#: ((parameter, label, usual field name), ...)). The panel is built from this too.
+FEATURE_INPUTS = (
+    ("WALLS", "Flood walls and banks (lines)", "line", (
+        ("WALL_HEIGHT", "Wall height field (m above ground)", "height"),)),
+    ("PONDS", "Ponds and basins (polygons)", "polygon", (
+        ("POND_DEPTH", "Pond depth field (m below ground)", "depth"),
+        ("POND_BUND", "Pond bund height field (m, optional)", "bund"),
+        ("POND_WATER", "Pond starting water depth field (m, optional)", "water"))),
+    ("LEAKY_DAMS", "Leaky dams (lines across the stream)", "line", (
+        ("LEAKY_HEIGHT", "Leaky dam height field (m above stream bed)", "height"),
+        ("LEAKY_GAP", "Gap under the dam field (m, optional: 0)", "gap"),
+        ("LEAKY_OPEN", "Open share of the dam field (%, optional: 10)", "leak"))),
+    ("CULVERTS", "Culverts and outfalls (lines, inlet to outlet)", "line", (
+        ("CULVERT_WIDTH", "Culvert width or pipe diameter field (m)", "width"),
+        ("CULVERT_HEIGHT", "Culvert height field (m, empty: round pipe)", "height"),
+        ("CULVERT_SILL", "Floor above the ground field (m, optional: 0)", "sill"),
+        ("CULVERT_FLAP", "Flap valve field (yes or no, optional)", "flap"),
+        ("CULVERT_FLOW", "Flow with water at the wall top field (m3/s, optional)",
+         "flow"))),
+    ("SPILLWAYS", "Spillways and gaps (lines along a wall)", "line", (
+        ("SPILLWAY_HEIGHT", "Spillway height field (m above ground, 0: gap)", "height"),)),
+    ("GROUND", "Ground changes (polygons)", "polygon", (
+        ("GROUND_CHANGE", "Change field (m, + raises, - lowers)", "change"),
+        ("GROUND_REMOVE", "Remove a bank field (yes or no)", "remove"))),
+    ("CHANNELS", "Relief channels (lines, drawn downstream)", "line", (
+        ("CHANNEL_WIDTH", "Relief channel width field (m)", "width"),
+        ("CHANNEL_DEPTH", "Relief channel depth field (m)", "depth"))),
+    ("AREAS", "SuDS and land-use areas (polygons)", "polygon", (
+        ("AREA_MANNING", "Area Manning's n field", "manning"),
+        ("AREA_INFIL", "Area infiltration field (mm/hr)", "infil"))),
+)
 UNITS = ["seconds", "minutes", "hours", "days"]
 
 
@@ -62,6 +97,22 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
     RIVER_BC_UP = "RIVER_BC_UP"; RIVER_BC_UP_VALUE = "RIVER_BC_UP_VALUE"
     RIVER_BC_DN = "RIVER_BC_DN"; RIVER_BC_DN_VALUE = "RIVER_BC_DN_VALUE"
     RIVER_SNAP = "RIVER_SNAP"
+    WALLS = "WALLS"; WALL_HEIGHT = "WALL_HEIGHT"
+    PONDS = "PONDS"; POND_DEPTH = "POND_DEPTH"; POND_BUND = "POND_BUND"
+    POND_WATER = "POND_WATER"
+    LEAKY_DAMS = "LEAKY_DAMS"; LEAKY_HEIGHT = "LEAKY_HEIGHT"; LEAKY_GAP = "LEAKY_GAP"
+    LEAKY_OPEN = "LEAKY_OPEN"
+    AREAS = "AREAS"; AREA_MANNING = "AREA_MANNING"; AREA_INFIL = "AREA_INFIL"
+    WITHOUT_FEATURES = "WITHOUT_FEATURES"
+    CULVERTS = "CULVERTS"; CULVERT_WIDTH = "CULVERT_WIDTH"
+    CULVERT_HEIGHT = "CULVERT_HEIGHT"; CULVERT_SILL = "CULVERT_SILL"
+    CULVERT_FLAP = "CULVERT_FLAP"; CULVERT_FLOW = "CULVERT_FLOW"
+    SPILLWAYS = "SPILLWAYS"; SPILLWAY_HEIGHT = "SPILLWAY_HEIGHT"
+    GROUND = "GROUND"; GROUND_CHANGE = "GROUND_CHANGE"; GROUND_REMOVE = "GROUND_REMOVE"
+    CHANNELS = "CHANNELS"; CHANNEL_WIDTH = "CHANNEL_WIDTH"
+    CHANNEL_DEPTH = "CHANNEL_DEPTH"
+    FEATURE_LAYERS = tuple(row[0] for row in FEATURE_INPUTS)
+    WEIR_FILE = "structures.weir"; CHECK_LAYER = "structures.geojson"
     STAGE_POINTS = "STAGE_POINTS"
     SIM_TIME = "SIM_TIME"; INITIAL_TSTEP = "INITIAL_TSTEP"
     SAVEINT = "SAVEINT"; MASSINT = "MASSINT"
@@ -108,6 +159,25 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             "network's -- by one factor, keeping a roughness map's pattern while "
             "changing its level. Roughness typed into the additional keywords is "
             "not changed.\n\n"
+            "Flood features come from their own layers, with sizes in metres relative to "
+            "the ground:\n"
+            "- Walls (lines): a height field. Water passes only over the top.\n"
+            "- Ponds (polygons): a depth field. Optional fields give a raised bund round "
+            "the pond and the depth of water at the start.\n"
+            "- Leaky dams (lines across the stream): a height field. Optional fields give "
+            "the gap under the dam and the percentage of it that is open.\n"
+            "- Culverts and outfalls (lines from inlet to outlet): a width field, through a "
+            "wall or a bank in the DEM. Optional fields give the height, the floor level, a "
+            "flap valve, and a design flow.\n"
+            "- Spillways and gaps (lines along a wall): a height field, lower than the wall. "
+            "0 is a gap.\n"
+            "- Ground changes (polygons): a change field, or a yes to remove a bank.\n"
+            "- Relief channels (lines drawn downstream): width and depth fields.\n"
+            "- SuDS and land-use areas (polygons): Manning's n, infiltration in mm/hr, or "
+            "both.\n"
+            "The cell sides that were blocked are written to structures.geojson in the "
+            "deck. Load it over your layers to check them. Area infiltration "
+            "needs the Acceleration solver and cannot be used with a channel network.\n\n"
             "No executable is needed to build a deck.")
 
     # -- parameters ------------------------------------------------------
@@ -198,6 +268,16 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             self.RIVER_BED_DN, self.tr("Bed elevation field, downstream end (m)"),
             parentLayerParameterName=self.RIVER, optional=True, defaultValue="bed_dn"))
 
+        for layer, label, kind, fields in FEATURE_INPUTS:
+            kind = (QgsProcessing.TypeVectorLine if kind == "line"
+                    else QgsProcessing.TypeVectorPolygon)
+            add(QgsProcessingParameterFeatureSource(
+                layer, self.tr(label), types=[kind], optional=True))
+            for name, text, default in fields:
+                add(QgsProcessingParameterField(
+                    name, self.tr(text), parentLayerParameterName=layer, optional=True,
+                    defaultValue=default))
+
         add(QgsProcessingParameterFeatureSource(
             self.STAGE_POINTS, self.tr("Stage output points"),
             types=[QgsProcessing.TypeVectorPoint], optional=True))
@@ -274,6 +354,10 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
                 self.tr("Multiply all roughness by (empty = as given)"),
                 type=QgsProcessingParameterNumber.Double, defaultValue=None,
                 minValue=0.0, optional=True),
+            QgsProcessingParameterBoolean(
+                self.WITHOUT_FEATURES,
+                self.tr("Leave the flood features out (a 'before' model, otherwise the "
+                        "same)"), defaultValue=False),
             QgsProcessingParameterString(
                 self.EXTRA_PAR, self.tr("Additional .par keywords, one per line"),
                 defaultValue="", optional=True, multiLine=True),
@@ -321,6 +405,31 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         rasterprep.write_grid(dem_layer, spec, crs, dem_path, resample=resample)
         written.append(dem_path)
         par.set("DEMfile", "dem.asc")
+        # Placed on the ground as it was, so that models with and without the features
+        # drain through the same opening.
+        outflow = None
+        if self.parameterAsBoolean(parameters, self.AUTO_OUTFLOW, context):
+            width = self.parameterAsInt(parameters, self.AUTO_OUTFLOW_WIDTH, context) or 1
+            outflow = self._auto_outflow(dem_path, spec, width, feedback)
+
+        planned = self._read_features(parameters, context, crs, feedback)
+        # What decides the solver path comes from the layers even when the features are
+        # left out, so that a 'before' model differs from the 'after' one in nothing else.
+        area_manning = planned.has_area_value("manning")
+        area_infil = planned.has_area_value("infil")
+        self._check_area_infiltration(area_infil, parameters, context)
+        if self.parameterAsBoolean(parameters, self.WITHOUT_FEATURES, context):
+            planned = FF.FloodFeatures()
+            feedback.pushInfo("Flood features left out, as asked.")
+        pond_water, groups = None, []
+        if planned.on_the_ground():
+            original = FF.read_ground(dem_path)
+            shaped = self._or_stop(planned.shape, original, spec, feedback)
+            pond_water, groups = shaped.start, shaped.groups
+            if not np.array_equal(shaped.terrain, original, equal_nan=True):
+                rasterprep.write_array(FF.with_nodata(shaped.terrain), spec, crs, dem_path)
+                if outflow is not None:
+                    self._warn_if_lowest_moved(original, shaped.terrain, spec, feedback)
 
         manning = self.parameterAsRasterLayer(parameters, self.MANNING, context)
         n_value = self.parameterAsDouble(parameters, self.MANNING_VALUE, context)
@@ -330,8 +439,22 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             path = os.path.join(deck, "manning.asc")
             rasterprep.write_grid(manning, spec, crs, path, resample=resample,
                                   fill_nodata=n_value, scale=roughness,
-                                  decimal_precision=6 if roughness else 3)
+                                  decimal_precision=6 if roughness or area_manning
+                                  else 3)
             written.append(path)
+            par.set("manningfile", "manning.asc")
+        if area_manning and planned.areas:
+            path = os.path.join(deck, "manning.asc")
+            if manning is None:
+                base = np.full((spec.nrows, spec.ncols), n_value)
+                written.append(path)
+            else:
+                # blended before the multiplier is applied, so that it scales the areas too
+                rasterprep.write_grid(manning, spec, crs, path, resample=resample,
+                                      fill_nodata=n_value, decimal_precision=6)
+                base = FF.read_ground(path)
+            n = self._or_stop(planned.blend, "manning", base, spec, feedback)
+            rasterprep.write_array(n * (roughness or 1.0), spec, crs, path, 6)
             par.set("manningfile", "manning.asc")
 
         start = self.parameterAsRasterLayer(parameters, self.START_DEPTH, context)
@@ -340,9 +463,17 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             rasterprep.write_grid(start, spec, crs, path, resample=resample, fill_nodata=0.0)
             written.append(path)
             par.set("startfile", "start.asc")
+        if pond_water is not None:
+            path = os.path.join(deck, "start.asc")
+            if start is not None:
+                pond_water = np.maximum(pond_water, FF.read_ground(path))
+            else:
+                written.append(path)
+            rasterprep.write_array(pond_water, spec, crs, path)
+            par.set("startfile", "start.asc")
 
         self._infiltration(par, parameters, context, deck, spec, crs, resample,
-                           written, feedback)
+                           written, feedback, planned if area_infil else None)
 
         problems = rasterprep.check_alignment(written, spec)
         for problem in problems:
@@ -353,14 +484,14 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         series = self._read_series(parameters, context, feedback, spec)
         points = self._read_points(parameters, context, crs, spec, feedback)
         edges = self._read_edges(parameters, context, spec, feedback)
-        if self.parameterAsBoolean(parameters, self.AUTO_OUTFLOW, context):
-            width = self.parameterAsInt(parameters, self.AUTO_OUTFLOW_WIDTH, context) or 1
-            outflow = self._auto_outflow(dem_path, spec, width, feedback)
-            if outflow is not None:
-                edges = [outflow] + list(edges)
+        if outflow is not None:
+            edges = [outflow] + list(edges)
         river_segments = self._read_river(parameters, context, crs, spec, series, feedback)
         if river_segments and roughness:
             river_segments = scale_roughness(river_segments, roughness)
+        weirs = self._or_stop(
+            planned.structures, groups, spec, river_segments, feedback)
+        self._write_structures(par, deck, weirs, spec, crs)
         points, edges, series, river_segments, inflow = self._scale_inflows(
             parameters, context, points, edges, series, river_segments, spec, feedback)
         series = self._convert_series(series, points, edges, spec, feedback,
@@ -409,6 +540,8 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         par.set("dirroot", "results")
         par.merge_text(self.parameterAsString(parameters, self.EXTRA_PAR, context))
 
+        self._check_structures(par, weirs, area_infil)
+
         issues = par.validate(deck_dir=deck)
         blocking = [i for i in issues if i.blocking]
         for issue in issues:
@@ -425,6 +558,97 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
         return {"PAR_FILE": par_path, "DECK_FOLDER": deck,
                 "RESULTS_FOLDER": results_dir, "INFLOW_PEAK": inflow,
                 "RAIN_PEAK": max(rain.values) if rain is not None else 0.0}
+
+    # -- flood features --------------------------------------------------
+    @staticmethod
+    def _or_stop(function, *args):
+        try:
+            return function(*args)
+        except F.FeatureError as exc:
+            raise QgsProcessingException(str(exc))
+
+    def _read_features(self, parameters, context, crs, feedback):
+        """The feature layers, read onto the model's CRS. Any of them may be absent."""
+        def read(layer, label, roles, needed=()):
+            source = self.parameterAsSource(parameters, layer, context)
+            if source is None:
+                return []
+            names = {role: self.parameterAsString(parameters, field, context)
+                     for role, field in roles.items()}
+            have = set(source.fields().names())
+            if needed and not any(names[role] in have for role in needed):
+                raise F.FeatureError(
+                    "The %s layer needs a field for its %s, and none was found (looked "
+                    "for %s)." % (label.lower(), " or ".join(needed),
+                                  ", ".join(repr(names[role]) for role in needed)))
+            items = FF.read_items(source, crs, context, names, label)
+            if not items:
+                feedback.pushWarning("The %s layer has no features in it." % label.lower())
+            return items
+
+        return self._or_stop(lambda: FF.FloodFeatures(
+            read(self.WALLS, "Wall", {"height": self.WALL_HEIGHT}, ("height",)),
+            read(self.PONDS, "Pond", {"depth": self.POND_DEPTH, "bund": self.POND_BUND,
+                                      "water": self.POND_WATER}, ("depth", "bund")),
+            read(self.LEAKY_DAMS, "Leaky dam", {
+                "height": self.LEAKY_HEIGHT, "gap": self.LEAKY_GAP,
+                "leak": self.LEAKY_OPEN}, ("height",)),
+            read(self.AREAS, "Area", {"manning": self.AREA_MANNING,
+                                      "infil": self.AREA_INFIL}, ("manning", "infil")),
+            read(self.CULVERTS, "Culvert", {
+                "width": self.CULVERT_WIDTH, "height": self.CULVERT_HEIGHT,
+                "sill": self.CULVERT_SILL, "flap": self.CULVERT_FLAP,
+                "flow": self.CULVERT_FLOW}, ("width", "flow")),
+            read(self.SPILLWAYS, "Spillway", {"height": self.SPILLWAY_HEIGHT}, ("height",)),
+            read(self.GROUND, "Ground change", {
+                "change": self.GROUND_CHANGE, "remove": self.GROUND_REMOVE},
+                 ("change", "remove")),
+            read(self.CHANNELS, "Relief channel", {
+                "width": self.CHANNEL_WIDTH, "depth": self.CHANNEL_DEPTH}, ("width",))))
+
+    def _check_area_infiltration(self, used, parameters, context):
+        if not used:
+            return
+        solver = SOLVERS[self.parameterAsEnum(parameters, self.SOLVER, context)][0]
+        if solver != "acceleration":
+            raise QgsProcessingException(self.tr(
+                "Infiltration that differs between areas needs the Acceleration solver. "
+                "The others apply one rate everywhere, or none. Change the solver, or "
+                "leave the area infiltration field empty."))
+        if self.parameterAsSource(parameters, self.RIVER, context) is not None:
+            raise QgsProcessingException(self.tr(
+                "Infiltration that differs between areas cannot be used with a 1D channel "
+                "network: LISFLOOD-FP would leave out the channel and its inflow without "
+                "saying so. Use one infiltration rate for the whole model, or put the "
+                "channel in the DEM instead."))
+
+    def _write_structures(self, par, deck, weirs, spec, crs):
+        check_layer = os.path.join(deck, self.CHECK_LAYER)
+        if not weirs:
+            if os.path.exists(check_layer):     # left by an earlier build of this deck
+                os.remove(check_layer)
+            return
+        F.write_weirs(os.path.join(deck, self.WEIR_FILE), weirs, spec)
+        F.write_geojson(check_layer, weirs, spec, crs.authid())
+        par.set("weirfile", self.WEIR_FILE)
+
+    def _check_structures(self, par, weirs, area_infil):
+        """Refuse keywords that would undo the features, wherever they were set."""
+        effective = par.effective()
+        if weirs and effective.get("weirfile") != self.WEIR_FILE:
+            raise QgsProcessingException(self.tr(
+                "The additional keywords set their own `weirfile`, which would replace the "
+                "walls, culverts and other structures from your layers. The model reads only "
+                "one. Remove the keyword, or the layers."))
+        if weirs and "diffusive" in effective:
+            raise QgsProcessingException(self.tr(
+                "Walls, culverts and other structures have not been shown to work with "
+                "the diffusive solver. Use the Acceleration solver."))
+        if area_infil and effective.get("infilfile") != "infil.asc":
+            raise QgsProcessingException(self.tr(
+                "The additional keywords set their own `infilfile`, which would replace "
+                "the infiltration of your areas. Remove the keyword, or the area "
+                "infiltration field."))
 
     # -- pieces ----------------------------------------------------------
     def _check_crs(self, crs, feedback):
@@ -682,14 +906,31 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
                 "to fit." % (width, actual))
         return outflow
 
+    @staticmethod
+    def _warn_if_lowest_moved(before, after, spec, feedback):
+        found = BC.lowest_edge_cell(spec, after, gridio.NODATA)
+        if found is None or found == BC.lowest_edge_cell(spec, before, gridio.NODATA):
+            return
+        edge, row, col = found
+        feedback.pushWarning(
+            "Auto outflow: the features changed the ground at the edge of the model, and the "
+            "lowest edge cell is now on the %s edge, %s %d. The outflow stays where the "
+            "ground was lowest before, so that models with and without the features match. "
+            "Add an edge boundary there if water should leave by it."
+            % (edge, "column" if edge in "NS" else "row",
+               (col if edge in "NS" else row) + 1))
+
     def _infiltration(self, par, parameters, context, deck, spec, crs, resample,
-                      written, feedback):
+                      written, feedback, areas=None):
         """Write the infiltration grid or the uniform rate, whichever applies.
 
         The two are not alternatives the model weighs up: the sub-grid model reads only
         the grid and the other solvers apply only the uniform rate. So a grid is written
         on its own, with the uniform rate filling its nodata cells, and the deck
         validator rejects it if the deck is not a sub-grid one.
+
+        Areas with their own rate need a grid, so they bring in the sub-grid model. With
+        no channels set up it gives the same flows as the acceleration solver.
         """
         rate = self.parameterAsDouble(parameters, self.INFILTRATION, context)
         grid = self.parameterAsRasterLayer(parameters, self.INFILTRATION_GRID, context)
@@ -701,7 +942,19 @@ class BuildModelAlgorithm(LisfloodAlgorithm):
             par.set("infilfile", "infil.asc")
             feedback.pushInfo("Infiltration grid written in mm/hr; nodata cells take "
                               "the uniform rate of %g mm/hr." % rate)
-        elif rate > 0:
+        if areas is not None:
+            path = os.path.join(deck, "infil.asc")
+            if grid is not None:
+                base = FF.read_ground(path)
+            else:
+                base = np.full((spec.nrows, spec.ncols), rate)
+                written.append(path)
+            values = self._or_stop(areas.blend, "infil", base, spec, feedback) \
+                if areas.areas else base
+            rasterprep.write_array(values, spec, crs, path)
+            par.set("infilfile", "infil.asc")
+            par.set("SGC_enable")
+        elif grid is None and rate > 0:
             par.set("infiltration", "%g" % BC.infiltration_to_model(rate))
             feedback.pushInfo("Infiltration of %g mm/hr written as %g m/s."
                               % (rate, BC.infiltration_to_model(rate)))

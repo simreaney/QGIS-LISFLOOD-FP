@@ -6,8 +6,9 @@
   If your executable reports *CUDA supported*, the plugin stops blocking them. `mwdg2` and `hwfv1` also need a
   kind of `.par` file that the plugin does not write. Write that by hand, and run it with `lisfloodfp:runmodel`.
 - **The `dg2` solver.** It needs the terrain prepared by `generateDG2DEM` and `generateDG2start`.
-- **Sub-grid channels and weirs.** They have no boxes of their own. Use the additional keywords in
-  `lisfloodfp:buildmodel`.
+- **Sub-grid channels.** They have no boxes of their own. Use the additional keywords in
+  `lisfloodfp:buildmodel`. Weirs and bridges **in** sub-grid channels go wrong in LISFLOOD-FP 8.2.
+- **Gates, pumps, breaches and sewers.** See [Flood features](features.md#what-you-cannot-model).
 - **Rain that varies across the model.** See [Rainfall](rainfall.md#what-the-numbers-mean).
 
 ## Found a problem?

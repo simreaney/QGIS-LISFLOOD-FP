@@ -33,6 +33,8 @@ You can place a boundary in three ways:
 
 Auto outflow looks at the **edge** of the DEM. It does not look for the lowest cell inside it.
 
+It uses the ground **before** any [flood features](features.md) change it.
+
 The **time series table** has `name`, `time` and `value` columns. In the panel, times are in
 seconds.
 
@@ -66,6 +68,10 @@ halves differ, the model drops the tributary's flow without a message.
 Channel flow is in **m³/s** and the plugin passes it on unchanged. A channel and a boundary cannot
 share one time series, because they need different units.
 
+## Walls, ponds, culverts, ground changes and SuDS
+
+See [Flood features](features.md).
+
 ## Rainfall
 
 See [Rainfall](rainfall.md).
@@ -85,6 +91,10 @@ Each solver accepts one form, or neither:
 
 LISFLOOD-FP ignores a form it cannot use, and gives no warning. The plugin refuses to build that
 model.
+
+To give some places their own rate, use [areas](features.md#suds-and-land-use). The plugin then
+writes the grid and switches the sub-grid model on for you. In tests with no channels, the sub-grid
+model gave the same flows as Acceleration.
 
 The panel offers the uniform rate. The grid is an advanced setting of `lisfloodfp:buildmodel`. It
 needs the sub-grid model, which you set up through the additional keywords. Cells with no data in
