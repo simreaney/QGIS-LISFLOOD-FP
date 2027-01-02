@@ -16,7 +16,9 @@ about=Drives the LISFLOOD-FP 2D hydraulic flood model from QGIS. Builds the mode
     surface-water flood forecast web page driven by Open-Meteo rainfall forecasts.
     Sensitivity tests run the model over a range of roughness and inflow, and
     calibrate it against an observed flood extent, scoring each run with accuracy,
-    precision and bias statistics. A finished run can be exported as a 3D web page
+    precision and bias statistics. Flood walls, ponds, leaky dams and sustainable
+    drainage areas can be added from vector layers, and the flood compared with and
+    without them. A finished run can be exported as a 3D web page
     that shows the water flowing, with particles drifting on its surface.
     The plugin does not distribute LISFLOOD-FP itself; it compiles or locates a copy
     from your own source checkout.
@@ -26,6 +28,17 @@ repository=https://github.com/simreaney/QGIS-LISFLOOD-FP
 homepage=https://github.com/simreaney/QGIS-LISFLOOD-FP
 
 changelog=
+    0.6
+    - Flood features: add walls, ponds, leaky dams, and SuDS or land-use areas from
+      vector layers, with heights, depths, roughness and infiltration read from fields.
+      A check layer shows which cell sides are blocked
+    - Compare with and without: a button in the panel, and a Processing algorithm, that
+      run the model twice and give a map of the change in depth and a table of peak
+      outflow, its time, the water held and the flooded area
+    - Decks where the model would silently drop or misplace weirs, or drop a 1D channel,
+      are refused with the reason
+    - Fix: the help for the rainfallmask keyword described it as a multiplier. In
+      LISFLOOD-FP 8.2 it is a constant inflow
     0.5
     - Rainfall: past events are now downloaded from ERA5-Land (9 km, from 1950, with your
       own free Copernicus key) or ERA5 (25 km, from 1940, no key). This replaces the GEM
@@ -106,7 +119,7 @@ changelog=
     - First public release: build, run and map LISFLOOD-FP models from QGIS
     - Tracker, repository and homepage now point to the plugin's own GitHub repository
 
-tags=hydrology,flood,inundation,hydraulic,raster,lisflood,modelling,emulator,calibration,sensitivity
+tags=hydrology,flood,inundation,hydraulic,raster,lisflood,modelling,emulator,calibration,sensitivity,flood defences,natural flood management,nature-based solutions,SuDS
 
 category=Analysis
 icon=icons/lisflood.svg
