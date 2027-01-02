@@ -3,7 +3,7 @@ name=QGIS-LISFLOOD-FP
 qgisMinimumVersion=3.28
 qgisMaximumVersion=4.99
 description=Build, run and map LISFLOOD-FP hydraulic flood inundation models
-version=0.4
+version=0.5
 author=Sim Reaney
 email=sim.reaney@durham.ac.uk
 
@@ -26,6 +26,12 @@ repository=https://github.com/simreaney/QGIS-LISFLOOD-FP
 homepage=https://github.com/simreaney/QGIS-LISFLOOD-FP
 
 changelog=
+    0.5
+    - Rainfall: past events are now downloaded from ERA5-Land (9 km, from 1950, with your
+      own free Copernicus key) or ERA5 (25 km, from 1940, no key). This replaces the GEM
+      rainfall download. Both run to about five days ago, so neither gives a forecast
+    - Documentation: a shorter README, and a guide with a page for each feature, in the
+      docs folder of the plugin's repository
     0.4
     - Flow animation: export a finished run as a 3D web page, from the Run tab or a new
       Processing algorithm. The flood rises and falls over the terrain, and particles
@@ -33,9 +39,6 @@ changelog=
       speed, a map or aerial photo draped over the terrain, and an image or video
       saved from the page. Uses the model's velocity grids, or its discharge grids, or
       an estimate from the slope of the water
-    - Rainfall: past events are now downloaded from ERA5-Land (9 km, from 1950, with your
-      own free Copernicus key) or ERA5 (25 km, from 1940, no key). This replaces the GEM
-      rainfall download. Both run to about five days ago, so neither gives a forecast
     0.3
     - Sensitivity testing: a new Calibration tab in the panel, and a Processing
       algorithm, that run the model for every combination of a range of roughness
